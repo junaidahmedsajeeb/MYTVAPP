@@ -1,0 +1,620 @@
+import {
+  ArrowLeft,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Copy,
+  Download,
+  ExternalLink,
+  Flame,
+  Heart,
+  Play,
+  RefreshCw,
+  X,
+} from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type {
+  BdixSite,
+  MediaCatalogCategory,
+  MediaCatalogItem,
+  ReachabilityResult,
+} from '../types.ts';
+import { getHostnameLabel, isSafeHttpUrl } from '../utils/networkProbe.ts';
+
+interface ServerContentShowcaseProps {
+  sites: BdixSite[];
+  reachability: Record<string, ReachabilityResult>;
+  onOpenPortalModal: (site: BdixSite) => void;
+}
+
+const SHELF_ORDER: { key: string; title: string; category: MediaCatalogCategory | 'Trending' }[] = [
+  { key: 'trending', title: 'Trending & Newly Added', category: 'Trending' },
+  { key: 'english', title: 'Latest English Movies', category: 'English Movies' },
+  { key: 'indian', title: 'Latest Indian Movies', category: 'Indian Movies' },
+  { key: 'south', title: 'South Indian Dubbed', category: 'South Indian' },
+  { key: 'bangla', title: 'Latest Bangla & Natok', category: 'Bangla & Natok' },
+  { key: 'series', title: 'Web Series', category: 'Web Series' },
+  { key: 'anime', title: 'Anime & Kids', category: 'Anime & Kids' },
+  { key: 'sports', title: 'Sports & Live TV', category: 'Sports' },
+];
+
+const AUTO_REFRESH_MS = 5 * 60 * 1000;
+
+function isValidPosterSrc(src?: string): boolean {
+  if (!src) return false;
+  if (src.startsWith('/api/catalog/poster?url=')) return true;
+  return isSafeHttpUrl(src);
+}
+
+interface PosterCardProps {
+  item: MediaCatalogItem;
+  idx: number;
+  onSelect: (item: MediaCatalogItem) => void;
+  onBroken?: (id: string) => void;
+}
+
+const PosterCard: React.FC<PosterCardProps> = ({ item, idx, onSelect, onBroken }) => {
+  const [imgFailed, setImgFailed] = useState(false);
+
+  if (!isValidPosterSrc(item.posterUrl) || imgFailed) {
+    return null;
+  }
+
+  const rightMeta = item.views || item.serverName.replace('DiscoveryFTP', 'DFlix');
+
+  return (
+    <button
+      type="button"
+      onClick={() => onSelect(item)}
+      style={{ animationDelay: `${Math.min(idx * 30, 220)}ms` }}
+      className="fanta-stagger-card fanta-card-lift group relative aspect-[2/3] w-full rounded-xl overflow-hidden text-left border border-white/10 hover:border-[var(--fanta-accent,#F97316)]/75 bg-[#0B0E14]"
+    >
+      {/* Real Original 2:3 Movie Poster Thumbnail */}
+      <img
+        src={item.posterUrl}
+        alt={item.title}
+        loading="lazy"
+        referrerPolicy="no-referrer"
+        onError={() => {
+          setImgFailed(true);
+          onBroken?.(item.id);
+        }}
+        className="w-full h-full object-cover transition-transform duration-500 ease-out group-hover:scale-106"
+      />
+
+      {/* Smooth Dark Bottom Gradient (DiscoveryFTP / MovieHaat Look) */}
+      <div className="absolute inset-0 bg-gradient-to-t from-[#080A0F] via-[#080A0F]/28 to-transparent pointer-events-none" />
+
+      {/* Top Row: Subtle NEW badge (left) & Quality badge (right) */}
+      <div className="absolute top-2 left-2 right-2 flex items-start justify-between gap-1.5 pointer-events-none">
+        {item.isNew ? (
+          <span
+            className="px-1.5 py-0.5 rounded text-[10px] font-bold uppercase tracking-wide text-white shadow"
+            style={{ backgroundColor: 'var(--fanta-accent, #F97316)' }}
+          >
+            New
+          </span>
+        ) : (
+          <span />
+        )}
+        {item.quality && (
+          <span className="px-1.5 py-0.5 rounded bg-black/72 backdrop-blur-sm border border-white/15 text-[10px] font-semibold tracking-tight text-white/95 uppercase max-w-[70%] truncate">
+            {item.quality}
+          </span>
+        )}
+      </div>
+
+      {/* Hover / Smart TV Focus Play Button */}
+      <div className="absolute inset-0 flex items-center justify-center opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 transition-opacity duration-200 pointer-events-none">
+        <div
+          className="w-11 h-11 rounded-full text-white flex items-center justify-center shadow-2xl"
+          style={{ backgroundColor: 'var(--fanta-accent, #F97316)' }}
+        >
+          <Play className="w-5 h-5 fill-current ml-0.5" />
+        </div>
+      </div>
+
+      {/* Bottom Title + Year (left) / Size or Views (right) */}
+      <div className="absolute inset-x-0 bottom-0 p-2.5 sm:p-3 space-y-1.5">
+        <h4 className="font-display text-[13px] sm:text-sm font-semibold text-white leading-snug line-clamp-2 drop-shadow">
+          {item.title}
+        </h4>
+        <div className="pt-1 border-t border-white/12 flex items-center justify-between gap-2 text-[11px] font-medium tabular-nums">
+          <span className="text-lime-400">{item.year || '2026'}</span>
+          <span className="text-slate-200 truncate">{rightMeta}</span>
+        </div>
+      </div>
+    </button>
+  );
+};
+
+interface PosterShelfRowProps {
+  title: string;
+  items: MediaCatalogItem[];
+  isTrending?: boolean;
+  onSelectCard: (item: MediaCatalogItem) => void;
+  onViewAll: () => void;
+  onBroken: (id: string) => void;
+}
+
+const PosterShelfRow: React.FC<PosterShelfRowProps> = ({
+  title,
+  items,
+  isTrending,
+  onSelectCard,
+  onViewAll,
+  onBroken,
+}) => {
+  const trackRef = useRef<HTMLDivElement>(null);
+
+  const scrollBy = (dir: -1 | 1) => {
+    const el = trackRef.current;
+    if (!el) return;
+    el.scrollBy({ left: dir * Math.max(el.clientWidth * 0.78, 280), behavior: 'smooth' });
+  };
+
+  return (
+    <div className="space-y-3">
+      <div className="flex items-center justify-between gap-3 px-0.5">
+        <h3 className="font-display text-lg sm:text-xl font-semibold text-white flex items-center gap-2">
+          {isTrending && (
+            <Flame
+              className="w-5 h-5 shrink-0"
+              style={{ color: 'var(--fanta-accent, #F97316)' }}
+            />
+          )}
+          {title}
+        </h3>
+        <button
+          type="button"
+          onClick={onViewAll}
+          className="text-xs sm:text-sm font-semibold transition-opacity hover:opacity-80 whitespace-nowrap shrink-0"
+          style={{ color: 'var(--fanta-accent, #F97316)' }}
+        >
+          View All
+        </button>
+      </div>
+
+      <div className="relative group/row">
+        <button
+          type="button"
+          onClick={() => scrollBy(-1)}
+          aria-label={`Scroll ${title} left`}
+          className="hidden md:flex absolute left-2 top-1/2 -translate-y-1/2 z-10 w-10 h-10 rounded-full bg-black/75 border border-white/20 text-white items-center justify-center opacity-0 group-hover/row:opacity-100 hover:bg-black transition-opacity"
+        >
+          <ChevronLeft className="w-5 h-5" />
+        </button>
+
+        <div
+          ref={trackRef}
+          className="flex items-stretch gap-3 sm:gap-4 overflow-x-auto no-scrollbar snap-x snap-mandatory pb-2"
+        >
+          {items.map((item, idx) => (
+            <div
+              key={item.id}
+              className="snap-start shrink-0 w-[44vw] sm:w-[180px] md:w-[192px] lg:w-[200px]"
+            >
+              <PosterCard item={item} idx={idx} onSelect={onSelectCard} onBroken={onBroken} />
+            </div>
+          ))}
+        </div>
+
+        <button
+          type="button"
+          onClick={() => scrollBy(1)}
+          aria-label={`Scroll ${title} right`}
+          className="hidden md:flex absolute right-2 top-1/2 -translate-y-1/2 z-10 w-10 h-10 rounded-full bg-black/75 border border-white/20 text-white items-center justify-center opacity-0 group-hover/row:opacity-100 hover:bg-black transition-opacity"
+        >
+          <ChevronRight className="w-5 h-5" />
+        </button>
+      </div>
+    </div>
+  );
+};
+
+export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
+  sites,
+  reachability,
+  onOpenPortalModal,
+}) => {
+  const [liveItems, setLiveItems] = useState<MediaCatalogItem[]>([]);
+  const [brokenIds, setBrokenIds] = useState<Set<string>>(new Set());
+  const [initialLoading, setInitialLoading] = useState(true);
+  const [syncing, setSyncing] = useState(false);
+  const [viewAllShelf, setViewAllShelf] = useState<{
+    title: string;
+    category: MediaCatalogCategory | 'Trending';
+  } | null>(null);
+  const [selectedServer, setSelectedServer] = useState<string>('All');
+  const [activeCard, setActiveCard] = useState<MediaCatalogItem | null>(null);
+  const [copiedUrl, setCopiedUrl] = useState(false);
+  const [savedCards, setSavedCards] = useState<Set<string>>(new Set());
+
+  const handleBroken = useCallback((id: string) => {
+    setBrokenIds((prev) => {
+      if (prev.has(id)) return prev;
+      const next = new Set(prev);
+      next.add(id);
+      return next;
+    });
+  }, []);
+
+  const fetchLiveCatalog = useCallback(async (force = false) => {
+    setSyncing(true);
+    try {
+      const res = await fetch(
+        force ? '/api/catalog/live-items?force=1' : '/api/catalog/live-items',
+        { cache: 'no-store' }
+      );
+      if (!res.ok) return;
+      const data = await res.json();
+      if (Array.isArray(data.items)) {
+        setLiveItems(data.items as MediaCatalogItem[]);
+        if (force) setBrokenIds(new Set());
+      }
+    } catch {
+      // Leave current real posters intact if network blips
+    } finally {
+      setSyncing(false);
+      setInitialLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void fetchLiveCatalog(false);
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void fetchLiveCatalog(true);
+      }
+    }, AUTO_REFRESH_MS);
+    return () => window.clearInterval(timer);
+  }, [fetchLiveCatalog]);
+
+  // ONLY real live items with real original thumbnails (ZERO dummy or fake cards!)
+  const realItems = useMemo(() => {
+    const seen = new Set<string>();
+    const valid: MediaCatalogItem[] = [];
+    const sorted = [...liveItems].sort((a, b) => (b.firstSeenAt || 0) - (a.firstSeenAt || 0));
+    for (const item of sorted) {
+      if (!isValidPosterSrc(item.posterUrl) || brokenIds.has(item.id)) continue;
+      const key = `${item.serverName}:${item.title.toLowerCase()}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      valid.push(item);
+    }
+    return valid;
+  }, [liveItems, brokenIds]);
+
+  const serverTabs = useMemo(() => {
+    const set = new Set<string>();
+    for (const item of realItems) set.add(item.serverName);
+    return ['All', ...Array.from(set)];
+  }, [realItems]);
+
+  const serverFiltered = useMemo(() => {
+    if (selectedServer === 'All') return realItems;
+    return realItems.filter((item) => item.serverName === selectedServer);
+  }, [realItems, selectedServer]);
+
+  const activeShelves = useMemo(() => {
+    const rows: {
+      key: string;
+      title: string;
+      category: MediaCatalogCategory | 'Trending';
+      items: MediaCatalogItem[];
+    }[] = [];
+
+    for (const shelf of SHELF_ORDER) {
+      let items: MediaCatalogItem[] = [];
+      if (shelf.category === 'Trending') {
+        items = [...serverFiltered]
+          .sort((a, b) => {
+            const newDiff = Number(Boolean(b.isNew)) - Number(Boolean(a.isNew));
+            if (newDiff !== 0) return newDiff;
+            return (b.firstSeenAt || 0) - (a.firstSeenAt || 0);
+          })
+          .slice(0, 18);
+      } else if (shelf.category === 'Sports') {
+        items = serverFiltered.filter((i) => i.category === 'Sports' || i.category === 'Live TV');
+      } else {
+        items = serverFiltered.filter((i) => i.category === shelf.category);
+      }
+      if (items.length > 0) {
+        rows.push({ ...shelf, items });
+      }
+    }
+    return rows;
+  }, [serverFiltered]);
+
+  const viewAllItems = useMemo(() => {
+    if (!viewAllShelf) return [];
+    const match = activeShelves.find((s) => s.category === viewAllShelf.category);
+    return match ? match.items : serverFiltered;
+  }, [viewAllShelf, activeShelves, serverFiltered]);
+
+  const toggleSaveCard = (id: string) => {
+    setSavedCards((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const activeSiteObj = activeCard ? sites.find((s) => s.id === activeCard.siteId) || null : null;
+  const activeReach = activeSiteObj ? reachability[activeSiteObj.url] : undefined;
+  const activeMirrors = activeCard
+    ? Array.from(
+        new Set(
+          [
+            activeCard.url,
+            activeCard.downloadUrl,
+            ...(activeSiteObj?.backupUrls || []),
+          ].filter((u): u is string => Boolean(u) && isSafeHttpUrl(u!))
+        )
+      )
+    : [];
+
+  return (
+    <section className="space-y-7">
+      {/* Source Filter Bar + Live Pull Button */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar max-w-full">
+          {serverTabs.map((srv) => (
+            <button
+              key={srv}
+              type="button"
+              onClick={() => setSelectedServer(srv)}
+              className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap shrink-0 ${
+                selectedServer === srv
+                  ? 'border-[var(--fanta-accent,#F97316)]/60 bg-[var(--fanta-accent,#F97316)]/15 text-white'
+                  : 'border-white/8 bg-[#0E1219] text-slate-400 hover:text-white hover:border-white/20'
+              }`}
+            >
+              {srv}
+            </button>
+          ))}
+        </div>
+        <button
+          type="button"
+          onClick={() => void fetchLiveCatalog(true)}
+          disabled={syncing}
+          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-medium bg-white/8 hover:bg-white/14 text-slate-100 transition-colors disabled:opacity-60 whitespace-nowrap shrink-0"
+        >
+          <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
+          {syncing ? 'Syncing Live Posters...' : 'Refresh Posters'}
+        </button>
+      </div>
+
+      {/* Loading Skeleton (No Dummy Text Boxes!) */}
+      {initialLoading && realItems.length === 0 ? (
+        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3 sm:gap-4">
+          {Array.from({ length: 6 }).map((_, idx) => (
+            <div
+              key={idx}
+              className="aspect-[2/3] w-full rounded-xl bg-white/[0.04] border border-white/8 animate-pulse"
+            />
+          ))}
+        </div>
+      ) : realItems.length === 0 ? (
+        <div className="rounded-2xl bg-[#11151D] border border-white/10 p-8 text-center space-y-3">
+          <p className="font-display text-base font-semibold text-white">
+            Waiting for live BDIX movie posters
+          </p>
+          <p className="text-xs text-slate-400 max-w-md mx-auto leading-relaxed">
+            FanTa only displays original movie thumbnails from connected BDIX portals (Showtime BD, MovieHaat, DFlix/DiscoveryFTP, CircleFTP). Connect to your BDIX network and tap Refresh Posters.
+          </p>
+          <button
+            type="button"
+            onClick={() => void fetchLiveCatalog(true)}
+            disabled={syncing}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-medium text-white"
+            style={{ backgroundColor: 'var(--fanta-accent, #F97316)' }}
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
+            Retry Live Sync
+          </button>
+        </div>
+      ) : viewAllShelf ? (
+        <div className="space-y-5">
+          <div className="flex items-center justify-between gap-3 border-b border-white/10 pb-3">
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => setViewAllShelf(null)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/8 hover:bg-white/14 text-xs font-medium text-white"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                Back
+              </button>
+              <h3 className="font-display text-lg sm:text-2xl font-semibold text-white">
+                {viewAllShelf.title}
+              </h3>
+            </div>
+            <span className="text-xs text-slate-400 tabular-nums">
+              {viewAllItems.length} titles
+            </span>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3 sm:gap-4">
+            {viewAllItems.map((item, idx) => (
+              <PosterCard
+                key={item.id}
+                item={item}
+                idx={idx}
+                onSelect={setActiveCard}
+                onBroken={handleBroken}
+              />
+            ))}
+          </div>
+        </div>
+      ) : (
+        <div className="space-y-9">
+          {activeShelves.map((shelf) => (
+            <PosterShelfRow
+              key={shelf.key}
+              title={shelf.title}
+              items={shelf.items}
+              isTrending={shelf.category === 'Trending'}
+              onSelectCard={setActiveCard}
+              onViewAll={() =>
+                setViewAllShelf({ title: shelf.title, category: shelf.category })
+              }
+              onBroken={handleBroken}
+            />
+          ))}
+        </div>
+      )}
+
+      {/* In-App Content Details & Launch Modal */}
+      {activeCard && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4"
+          onClick={() => setActiveCard(null)}
+        >
+          <div
+            className="fanta-modal-enter w-full max-w-lg rounded-2xl bg-[#11151D] border border-white/12 overflow-hidden shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="relative h-64 bg-[#0B0E14] overflow-hidden">
+              {isValidPosterSrc(activeCard.posterUrl) && (
+                <img
+                  src={activeCard.posterUrl}
+                  alt={activeCard.title}
+                  referrerPolicy="no-referrer"
+                  className="w-full h-full object-cover"
+                />
+              )}
+              <div className="absolute inset-0 bg-gradient-to-t from-[#11151D] via-black/40 to-transparent" />
+              <button
+                type="button"
+                onClick={() => setActiveCard(null)}
+                aria-label="Close details"
+                className="absolute top-3 right-3 p-2 rounded-full bg-black/60 text-white hover:bg-black/85 transition-colors"
+              >
+                <X className="w-4 h-4" />
+              </button>
+              <div className="absolute bottom-3 left-5 right-5 space-y-1">
+                <p
+                  className="text-xs font-semibold"
+                  style={{ color: 'var(--fanta-accent, #F97316)' }}
+                >
+                  {activeCard.serverName} · {activeCard.category}
+                  {activeCard.year ? ` · ${activeCard.year}` : ''}
+                </p>
+                <h3 className="font-display text-xl font-semibold text-white">
+                  {activeCard.title}
+                </h3>
+              </div>
+            </div>
+
+            <div className="p-5 sm:p-6 space-y-5">
+              <p className="text-sm text-slate-300 leading-relaxed">{activeCard.subtitle}</p>
+
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-400 tabular-nums">
+                {activeCard.quality && <span>{activeCard.quality}</span>}
+                {activeCard.views && <span>· {activeCard.views}</span>}
+                {activeCard.language && <span>· {activeCard.language}</span>}
+                {activeReach?.latencyMs && (
+                  <span className="text-emerald-400">· {activeReach.latencyMs} ms</span>
+                )}
+                <span className="font-mono">· {getHostnameLabel(activeCard.url)}</span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2.5">
+                {isSafeHttpUrl(activeCard.url) && (
+                  <a
+                    href={activeCard.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-xs font-medium text-white transition-opacity hover:opacity-90"
+                    style={{ backgroundColor: 'var(--fanta-accent, #F97316)' }}
+                  >
+                    <ExternalLink className="w-4 h-4" />
+                    Watch on {activeCard.serverName}
+                  </a>
+                )}
+
+                {activeCard.downloadUrl && isSafeHttpUrl(activeCard.downloadUrl) && (
+                  <a
+                    href={activeCard.downloadUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/16 text-xs font-medium text-white transition-colors"
+                  >
+                    <Download className="w-4 h-4" />
+                    Download
+                  </a>
+                )}
+
+                {activeSiteObj && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = activeSiteObj;
+                      setActiveCard(null);
+                      onOpenPortalModal(target);
+                    }}
+                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white/8 hover:bg-white/14 text-xs font-medium text-slate-200 transition-colors"
+                  >
+                    <Play className="w-3.5 h-3.5 fill-current" />
+                    Open Inside
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => toggleSaveCard(activeCard.id)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-white/8 hover:bg-white/14 text-xs font-medium text-slate-200 transition-colors"
+                >
+                  <Heart
+                    className={`w-3.5 h-3.5 ${
+                      savedCards.has(activeCard.id) ? 'fill-current text-[#F97316]' : ''
+                    }`}
+                  />
+                  {savedCards.has(activeCard.id) ? 'Saved' : 'Save'}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard?.writeText(activeCard.url).catch(() => {});
+                    setCopiedUrl(true);
+                    window.setTimeout(() => setCopiedUrl(false), 1600);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-white/8 hover:bg-white/14 text-xs font-medium text-slate-200 transition-colors"
+                >
+                  {copiedUrl ? (
+                    <Check className="w-3.5 h-3.5 text-emerald-400" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5" />
+                  )}
+                  {copiedUrl ? 'Copied' : 'Copy'}
+                </button>
+              </div>
+
+              {activeMirrors.length > 1 && (
+                <div className="pt-3 border-t border-white/8 space-y-2">
+                  <p className="text-xs text-slate-400">Available Mirrors</p>
+                  <div className="flex flex-wrap gap-2">
+                    {activeMirrors.map((m, idx) => (
+                      <a
+                        key={m}
+                        href={m}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="px-3 py-1.5 rounded-lg bg-white/6 hover:bg-white/12 text-[11px] font-mono text-slate-300 transition-colors"
+                      >
+                        {idx === 0 ? 'Main' : `Mirror ${idx + 1}`} · {getHostnameLabel(m)}
+                      </a>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+    </section>
+  );
+};

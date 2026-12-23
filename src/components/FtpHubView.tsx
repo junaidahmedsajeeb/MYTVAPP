@@ -1,0 +1,296 @@
+import { ExternalLink, Globe, Play, RefreshCw, Search, Server } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import type { BdixSite, ReachabilityResult, SiteCategory } from '../types.ts';
+import { getHostnameLabel, isSafeHttpUrl } from '../utils/networkProbe.ts';
+
+interface FtpHubViewProps {
+  sites: BdixSite[];
+  reachability: Record<string, ReachabilityResult>;
+  isScanning: boolean;
+  onScanNow: () => void;
+  onOpenInside: (site: BdixSite) => void;
+  autoSortReachable: boolean;
+  onToggleAutoSort: () => void;
+}
+
+const SITE_CATEGORIES: ('All' | 'Reachable' | SiteCategory)[] = [
+  'All',
+  'Reachable',
+  'Primary Portal',
+  'Movies & Series',
+  'Live TV',
+  'FTP Storage',
+  'Emby / Jellyfin',
+  'IPTV Playlist',
+  'Directory',
+];
+
+function siteStatusMeta(r?: ReachabilityResult): { text: string; className: string } {
+  if (!r || r.status === 'unknown') return { text: 'Not checked', className: 'text-slate-400' };
+  if (r.status === 'checking') return { text: 'Checking...', className: 'text-slate-400' };
+  if (r.status === 'working') {
+    return {
+      text: r.latencyMs ? `Reachable · ${r.latencyMs} ms` : 'Reachable',
+      className: 'text-emerald-400',
+    };
+  }
+  if (r.status === 'slow') {
+    return {
+      text: r.latencyMs ? `Slow · ${r.latencyMs} ms` : 'Slow',
+      className: 'text-amber-400',
+    };
+  }
+  return { text: 'Unreachable on current ISP', className: 'text-rose-400' };
+}
+
+export const FtpHubView: React.FC<FtpHubViewProps> = ({
+  sites,
+  reachability,
+  isScanning,
+  onScanNow,
+  onOpenInside,
+  autoSortReachable,
+  onToggleAutoSort,
+}) => {
+  const [category, setCategory] = useState<'All' | 'Reachable' | SiteCategory>('All');
+  const [query, setQuery] = useState('');
+
+  const primarySites = useMemo(
+    () => sites.filter((s) => s.isActive && s.isPrimary),
+    [sites]
+  );
+
+  const reachableCount = useMemo(
+    () =>
+      sites.filter((s) => {
+        const st = reachability[s.url]?.status;
+        return s.isActive && (st === 'working' || st === 'slow');
+      }).length,
+    [sites, reachability]
+  );
+
+  const isPrivateHttpHost =
+    typeof window !== 'undefined' && window.location.protocol === 'http:';
+
+  const filteredSites = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return sites.filter((s) => {
+      if (!s.isActive) return false;
+      if (category === 'Reachable') {
+        const st = reachability[s.url]?.status;
+        if (st !== 'working' && st !== 'slow') return false;
+      } else if (category !== 'All' && s.category !== category) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        s.name.toLowerCase().includes(q) ||
+        s.isp.toLowerCase().includes(q) ||
+        s.description.toLowerCase().includes(q) ||
+        s.url.toLowerCase().includes(q) ||
+        s.tags.some((t) => t.toLowerCase().includes(q))
+      );
+    });
+  }, [sites, category, query, reachability]);
+
+  return (
+    <div className="space-y-10">
+      {/* Centralized Header & Network Scan Actions */}
+      <section className="text-center max-w-2xl mx-auto space-y-4 pt-2">
+        <h1 className="font-display text-3xl sm:text-4xl font-semibold text-white [text-wrap:balance]">
+          Bangladesh BDIX FTP & Entertainment
+        </h1>
+        <p className="text-sm text-slate-300 leading-relaxed">
+          Automatically checks every portal from your current network and places reachable movie, FTP, and live TV servers right up front.
+          {isPrivateHttpHost && ' HTTP direct playback is active on your private network.'}
+        </p>
+        <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+          <button
+            onClick={onToggleAutoSort}
+            className={`px-4 py-2.5 rounded-xl text-xs font-medium border transition-colors whitespace-nowrap ${
+              autoSortReachable
+                ? 'border-[#F97316]/50 bg-[#F97316]/12 text-[#FDBA74]'
+                : 'border-white/10 bg-[#131822] text-slate-300'
+            }`}
+          >
+            Auto-Sort Reachable: {autoSortReachable ? 'On' : 'Off'}
+          </button>
+          <button
+            onClick={onScanNow}
+            disabled={isScanning}
+            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#F97316] hover:bg-[#EA580C] text-xs font-medium text-white transition-colors disabled:opacity-60 whitespace-nowrap"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${isScanning ? 'animate-spin' : ''}`} />
+            {isScanning ? 'Checking Servers...' : `Check Network (${reachableCount} Live)`}
+          </button>
+        </div>
+      </section>
+
+      {/* Primary Admin-Pinned Portals */}
+      {primarySites.length > 0 && (
+        <section className="max-w-5xl mx-auto space-y-4">
+          <h2 className="font-display text-xl font-semibold text-white text-center">
+            Primary Portals
+          </h2>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+            {primarySites.map((site) => {
+              const st = siteStatusMeta(reachability[site.url]);
+              const safeUrl = isSafeHttpUrl(site.url) ? site.url : '';
+              return (
+                <div
+                  key={site.id}
+                  className="fanta-card-lift rounded-2xl bg-gradient-to-br from-[#161B26] to-[#11151D] border border-[#F97316]/40 p-6 flex flex-col justify-between gap-5"
+                >
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-medium text-[#F97316]">
+                        Primary · {getHostnameLabel(site.url)}
+                      </span>
+                      <span className={`text-xs font-medium tabular-nums ${st.className}`}>
+                        {st.text}
+                      </span>
+                    </div>
+                    <h3 className="font-display text-xl font-semibold text-white">{site.name}</h3>
+                    <p className="text-sm text-slate-300 leading-relaxed">{site.description}</p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-3">
+                    <button
+                      onClick={() => onOpenInside(site)}
+                      className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#F97316] hover:bg-[#EA580C] text-xs font-medium text-white transition-colors"
+                    >
+                      <Play className="w-3.5 h-3.5 fill-current" />
+                      Open Inside App
+                    </button>
+                    {safeUrl && (
+                      <a
+                        href={safeUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white/8 hover:bg-white/14 text-xs font-medium text-slate-200 transition-colors"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        Open External
+                      </a>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {/* Centered Filter & Search */}
+      <section className="space-y-5">
+        <div className="flex flex-col items-center gap-4">
+          <div className="flex flex-wrap items-center justify-center gap-1.5">
+            {SITE_CATEGORIES.map((cat) => (
+              <button
+                key={cat}
+                onClick={() => setCategory(cat)}
+                className={`px-3.5 py-2 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 min-h-[38px] ${
+                  category === cat
+                    ? 'bg-[#F97316] text-white shadow-[0_8px_22px_-8px_rgba(249,115,22,0.65)]'
+                    : 'bg-[#131822] text-slate-300 hover:text-white hover:bg-[#1C2332]'
+                }`}
+              >
+                {cat}
+              </button>
+            ))}
+          </div>
+          <div className="relative w-full max-w-md">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search ISP, server, movie portal..."
+              className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-[#131822] border border-white/10 text-xs sm:text-sm text-white placeholder:text-slate-500 focus:border-[#F97316] focus:outline-none"
+            />
+          </div>
+        </div>
+
+        {/* Sites Grid */}
+        {filteredSites.length === 0 ? (
+          <div className="max-w-lg mx-auto rounded-2xl bg-[#11151D] border border-white/8 p-10 text-center space-y-2">
+            <p className="font-display text-lg font-medium text-white">No servers found</p>
+            <p className="text-sm text-slate-400">
+              Try a different category or tap Check Network to refresh reachability.
+            </p>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            {filteredSites.map((site) => {
+              const st = siteStatusMeta(reachability[site.url]);
+              const safeUrl = isSafeHttpUrl(site.url) ? site.url : '';
+              return (
+                <div
+                  key={site.id}
+                  className="fanta-card-lift rounded-2xl bg-[#11151D] border border-white/8 hover:border-white/22 transition-colors p-5 flex flex-col justify-between gap-4"
+                >
+                  <div className="space-y-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-center gap-2 text-xs text-slate-400">
+                        {site.isBdixOnly ? (
+                          <Server className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                        ) : (
+                          <Globe className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                        )}
+                        <span className="truncate">{site.isp}</span>
+                      </div>
+                      <span className={`text-[11px] font-medium shrink-0 tabular-nums ${st.className}`}>
+                        {st.text}
+                      </span>
+                    </div>
+
+                    <h3 className="font-display text-base font-semibold text-white">
+                      {site.name}
+                    </h3>
+                    <p className="text-xs text-slate-400 leading-relaxed line-clamp-2">
+                      {site.description}
+                    </p>
+
+                    <div className="pt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-slate-500">
+                      <span>{site.category}</span>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-mono truncate max-w-[180px]">
+                        {getHostnameLabel(site.url)}
+                      </span>
+                      {site.backupUrls && site.backupUrls.length > 0 && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="tabular-nums">+{site.backupUrls.length} mirrors</span>
+                        </>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="pt-3 border-t border-white/6 flex items-center justify-between gap-2">
+                    <button
+                      onClick={() => onOpenInside(site)}
+                      className="inline-flex items-center gap-1.5 text-xs font-medium text-[#F97316] hover:text-[#FDBA74] transition-colors"
+                    >
+                      <Play className="w-3.5 h-3.5 fill-current" />
+                      Open Inside
+                    </button>
+                    {safeUrl && (
+                      <a
+                        href={safeUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-xs font-medium text-slate-300 hover:text-white transition-colors"
+                      >
+                        Launch
+                        <ExternalLink className="w-3.5 h-3.5" />
+                      </a>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+    </div>
+  );
+};

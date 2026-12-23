@@ -1,0 +1,2043 @@
+import crypto from 'crypto';
+import dotenv from 'dotenv';
+import express from 'express';
+import fs from 'fs';
+import net from 'net';
+import path from 'path';
+import type { Request, Response, NextFunction } from 'express';
+import { createServer as createViteServer } from 'vite';
+import {
+  DEFAULT_FEATURES,
+  DEFAULT_HOME_SECTIONS,
+  INITIAL_DATABASE,
+} from './src/data/seedData.ts';
+import type {
+  ApkReleaseConfig,
+  AppSettings,
+  BdixSite,
+  ChannelCategory,
+  FanTaDatabase,
+  FeatureFlags,
+  HomeSectionConfig,
+  HomeSectionType,
+  M3uPlaylistSource,
+  SiteCategory,
+  StreamKind,
+  TVChannel,
+} from './src/types.ts';
+
+dotenv.config();
+
+const PORT = Number(process.env.PORT || 3000);
+const DATA_DIR = path.resolve(process.cwd(), 'data');
+const DB_FILE = path.resolve(DATA_DIR, 'fanta-db.json');
+
+// Session store held strictly in server memory (12-hour TTL)
+const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
+const sessions = new Map<string, number>();
+
+const VALID_CHANNEL_CATEGORIES: Set<ChannelCategory> = new Set([
+  'Bangla',
+  'News',
+  'Sports',
+  'Movies',
+  'Entertainment',
+  'Kids',
+  'Islamic',
+  'Music',
+  'International',
+]);
+
+const VALID_STREAM_KINDS: Set<StreamKind> = new Set(['hls', 'video', 'embed']);
+
+const VALID_SITE_CATEGORIES: Set<SiteCategory> = new Set([
+  'Primary Portal',
+  'Live TV',
+  'Movies & Series',
+  'FTP Storage',
+  'Emby / Jellyfin',
+  'IPTV Playlist',
+  'Directory',
+]);
+
+function ensureDataDir(): void {
+  if (!fs.existsSync(DATA_DIR)) {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+  }
+}
+
+function loadDatabase(): FanTaDatabase {
+  ensureDataDir();
+  if (!fs.existsSync(DB_FILE)) {
+    const seeded: FanTaDatabase = JSON.parse(JSON.stringify(INITIAL_DATABASE));
+    saveDatabase(seeded);
+    return seeded;
+  }
+  try {
+    const raw = fs.readFileSync(DB_FILE, 'utf8');
+    const parsed = JSON.parse(raw) as Partial<FanTaDatabase>;
+    const rawSettings: Partial<AppSettings> = parsed.settings || {};
+    const mergedSettings: AppSettings = {
+      ...INITIAL_DATABASE.settings,
+      ...rawSettings,
+      features: {
+        ...DEFAULT_FEATURES,
+        ...(rawSettings.features || {}),
+      },
+      homeSections:
+        Array.isArray(rawSettings.homeSections) && rawSettings.homeSections.length > 0
+          ? rawSettings.homeSections
+          : DEFAULT_HOME_SECTIONS.map((s) => ({ ...s })),
+    };
+    const loadedSites = Array.isArray(parsed.sites) ? parsed.sites : INITIAL_DATABASE.sites;
+    if (!loadedSites.some((s) => s.id === 'site-moviehaat' || s.url.includes('moviehaat.net'))) {
+      const movieHaatSeed = INITIAL_DATABASE.sites.find((s) => s.id === 'site-moviehaat');
+      if (movieHaatSeed) loadedSites.splice(2, 0, { ...movieHaatSeed });
+    }
+    for (const s of loadedSites) {
+      if (s.id === 'site-showtime' || s.url.includes('showtimebd.com')) {
+        s.isPrimary = true;
+      }
+    }
+    return {
+      channels: Array.isArray(parsed.channels) ? parsed.channels : INITIAL_DATABASE.channels,
+      sites: loadedSites,
+      playlists: Array.isArray(parsed.playlists) ? parsed.playlists : [],
+      apkRelease: parsed.apkRelease
+        ? { ...INITIAL_DATABASE.apkRelease, ...parsed.apkRelease }
+        : INITIAL_DATABASE.apkRelease,
+      settings: mergedSettings,
+      adminAuth: parsed.adminAuth,
+      updatedAt: parsed.updatedAt || new Date().toISOString(),
+    };
+  } catch {
+    return JSON.parse(JSON.stringify(INITIAL_DATABASE));
+  }
+}
+
+function saveDatabase(db: FanTaDatabase): void {
+  ensureDataDir();
+  db.updatedAt = new Date().toISOString();
+  const tempPath = path.resolve(DATA_DIR, `fanta-db.${process.pid}.${Date.now()}.tmp`);
+  if (!tempPath.startsWith(DATA_DIR + path.sep) || !DB_FILE.startsWith(DATA_DIR + path.sep)) {
+    throw new Error('Invalid database path');
+  }
+  fs.writeFileSync(tempPath, JSON.stringify(db, null, 2), 'utf8');
+  fs.renameSync(tempPath, DB_FILE);
+}
+
+let db: FanTaDatabase = loadDatabase();
+
+function hashWithSha256(value: string): Buffer {
+  return crypto.createHash('sha256').update(value, 'utf8').digest();
+}
+
+function hashPasswordScrypt(password: string, saltHex: string): string {
+  return crypto.scryptSync(password, Buffer.from(saltHex, 'hex'), 64).toString('hex');
+}
+
+function verifyPasswordScrypt(password: string, saltHex: string, expectedHashHex: string): boolean {
+  const actual = Buffer.from(hashPasswordScrypt(password, saltHex), 'hex');
+  const expected = Buffer.from(expectedHashHex, 'hex');
+  if (actual.length !== expected.length) return false;
+  return crypto.timingSafeEqual(actual, expected);
+}
+
+function getEnvPasscode(): string {
+  return (process.env.ADMIN_PASSCODE || '').trim();
+}
+
+function isAdminConfigured(): boolean {
+  return getEnvPasscode().length > 0 || Boolean(db.adminAuth?.passwordHash);
+}
+
+function verifyAdminPassword(candidate: string): boolean {
+  if (!candidate || typeof candidate !== 'string') return false;
+  const envPass = getEnvPasscode();
+  if (envPass.length > 0) {
+    return crypto.timingSafeEqual(hashWithSha256(candidate), hashWithSha256(envPass));
+  }
+  if (db.adminAuth?.passwordHash && db.adminAuth?.salt) {
+    return verifyPasswordScrypt(candidate, db.adminAuth.salt, db.adminAuth.passwordHash);
+  }
+  return false;
+}
+
+function issueSessionToken(): string {
+  const now = Date.now();
+  for (const [tok, exp] of sessions.entries()) {
+    if (exp <= now) sessions.delete(tok);
+  }
+  const token = crypto.randomBytes(32).toString('hex');
+  sessions.set(token, now + SESSION_TTL_MS);
+  return token;
+}
+
+function extractBearerToken(req: Request): string | null {
+  const auth = req.headers.authorization;
+  if (!auth || !auth.startsWith('Bearer ')) return null;
+  return auth.slice(7).trim() || null;
+}
+
+function requireAdmin(req: Request, res: Response, next: NextFunction): void {
+  const token = extractBearerToken(req);
+  if (!token) {
+    res.status(401).json({ error: 'Authentication required' });
+    return;
+  }
+  const expiresAt = sessions.get(token);
+  if (!expiresAt || expiresAt <= Date.now()) {
+    if (token) sessions.delete(token);
+    res.status(401).json({ error: 'Session expired. Please sign in again.' });
+    return;
+  }
+  next();
+}
+
+function isSafeHttpUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl.trim());
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+function isPrivateOrLocalHostname(hostname: string): boolean {
+  const lower = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (
+    lower === 'localhost' ||
+    lower === '0.0.0.0' ||
+    lower === '::1' ||
+    lower.endsWith('.localhost') ||
+    lower.endsWith('.local') ||
+    lower.endsWith('.internal')
+  ) {
+    return true;
+  }
+  const ipVersion = net.isIP(lower);
+  if (ipVersion === 4) {
+    const parts = lower.split('.').map(Number);
+    if (parts.length !== 4) return true;
+    const [a, b] = parts;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+  }
+  if (ipVersion === 6) {
+    if (lower.startsWith('fc') || lower.startsWith('fd') || lower.startsWith('fe80') || lower === '::1') {
+      return true;
+    }
+  }
+  return false;
+}
+
+function sanitizeText(val: unknown, maxLen = 240): string {
+  if (typeof val !== 'string') return '';
+  return val.trim().slice(0, maxLen);
+}
+
+function guessChannelCategory(groupTitle: string, name: string): ChannelCategory {
+  const combined = `${groupTitle} ${name}`.toLowerCase();
+  if (combined.includes('news') || combined.includes('somoy') || combined.includes('jamuna') || combined.includes('ekattor') || combined.includes('dbc')) return 'News';
+  if (combined.includes('sport') || combined.includes('cricket') || combined.includes('football') || combined.includes('t-sport') || combined.includes('gtv')) return 'Sports';
+  if (combined.includes('movie') || combined.includes('cinema') || combined.includes('flix')) return 'Movies';
+  if (combined.includes('kid') || combined.includes('cartoon') || combined.includes('nick') || combined.includes('disney')) return 'Kids';
+  if (combined.includes('islam') || combined.includes('madani') || combined.includes('peace')) return 'Islamic';
+  if (combined.includes('music') || combined.includes('gaan') || combined.includes('mtv')) return 'Music';
+  if (combined.includes('bangla') || combined.includes('bd') || combined.includes('btv')) return 'Bangla';
+  if (combined.includes('ent') || combined.includes('drama') || combined.includes('natok')) return 'Entertainment';
+  return 'International';
+}
+
+function parseM3uPlaylist(m3uText: string, sourceLabel: string): Omit<TVChannel, 'id' | 'number'>[] {
+  const lines = m3uText.split(/\r?\n/);
+  const parsed: Omit<TVChannel, 'id' | 'number'>[] = [];
+  let pendingName = '';
+  let pendingGroup = '';
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (line.startsWith('#EXTINF:')) {
+      const groupMatch = line.match(/group-title="([^"]*)"/i);
+      pendingGroup = groupMatch ? groupMatch[1].trim() : '';
+      const commaIdx = line.lastIndexOf(',');
+      pendingName = commaIdx >= 0 ? line.slice(commaIdx + 1).trim() : '';
+    } else if (!line.startsWith('#') && isSafeHttpUrl(line)) {
+      const lower = line.toLowerCase();
+      const kind: StreamKind = lower.includes('.m3u8')
+        ? 'hls'
+        : lower.match(/\.(mp4|webm|mkv|mov)(\?|$)/)
+          ? 'video'
+          : 'hls';
+      const finalName = pendingName || new URL(line).hostname;
+      const initials = finalName
+        .replace(/[^a-zA-Z0-9 ]/g, '')
+        .split(/\s+/)
+        .slice(0, 2)
+        .map((w) => w[0]?.toUpperCase() || '')
+        .join('')
+        .slice(0, 3) || 'TV';
+
+      parsed.push({
+        name: finalName.slice(0, 64),
+        category: guessChannelCategory(pendingGroup, finalName),
+        streamUrl: line,
+        kind,
+        quality: finalName.toLowerCase().includes('fhd') || finalName.toLowerCase().includes('1080') ? 'FHD' : 'HD',
+        language: pendingGroup.toLowerCase().includes('bangla') || pendingGroup.toLowerCase().includes('bd') ? 'Bangla' : 'Multi',
+        sourceName: sourceLabel.slice(0, 40),
+        isActive: true,
+        logoText: initials,
+        accentHex: '#F97316',
+        description: `Imported from ${sourceLabel}.`,
+      });
+      pendingName = '';
+      pendingGroup = '';
+      if (parsed.length >= 500) break;
+    }
+  }
+  return parsed;
+}
+
+const VALID_SECTION_TYPES: Set<HomeSectionType> = new Set([
+  'hero',
+  'player',
+  'quickSwitch',
+  'serverShowcase',
+  'channelGrid',
+  'spotlights',
+  'custom',
+]);
+
+function sanitizeHexColor(val: unknown, fallback = '#F97316'): string {
+  return typeof val === 'string' && /^#[0-9a-fA-F]{6}$/.test(val.trim())
+    ? val.trim().toUpperCase()
+    : fallback;
+}
+
+function buildM3uOutput(channels: TVChannel[]): string {
+  const out = ['#EXTM3U'];
+  for (const ch of channels) {
+    if (!ch.isActive || ch.kind === 'embed' || !isSafeHttpUrl(ch.streamUrl)) continue;
+    const safeName = ch.name.replace(/[\r\n,]/g, ' ');
+    const safeCat = ch.category.replace(/[\r\n"]/g, '');
+    out.push(`#EXTINF:-1 tvg-chno="${ch.number}" group-title="${safeCat}",${safeName}`);
+    out.push(ch.streamUrl);
+  }
+  return out.join('\n') + '\n';
+}
+
+function stripSecrets(data: FanTaDatabase) {
+  return {
+    channels: data.channels,
+    sites: data.sites,
+    playlists: data.playlists || [],
+    apkRelease: data.apkRelease,
+    settings: data.settings,
+    updatedAt: data.updatedAt,
+  };
+}
+
+async function startServer() {
+  const app = express();
+  app.set('trust proxy', 1);
+  app.use(express.json({ limit: '5mb' }));
+
+  // Basic security headers (no X-Frame-Options so AI Studio preview iframe works)
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    next();
+  });
+
+  // Public bootstrap payload
+  app.get('/api/bootstrap', (_req, res) => {
+    res.json(stripSecrets(db));
+  });
+
+  // Export working playable channels as standard M3U8 playlist for VLC / TiviMate / Android TV
+  app.get('/api/export/playlist.m3u8', (_req, res) => {
+    const content = buildM3uOutput(db.channels);
+    res.setHeader('Content-Type', 'audio/x-mpegurl; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="fanta-bdix-channels.m3u8"');
+    res.send(content);
+  });
+
+  // Live Blogger JSON feed from primary STC Fun BD portal
+  app.get('/api/feeds/stcfunbd', async (_req, res) => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    try {
+      const resp = await fetch(
+        'https://stcfunbd.blogspot.com/feeds/posts/default?alt=json&max-results=12',
+        { signal: controller.signal }
+      );
+      if (!resp.ok) {
+        res.json({ posts: [] });
+        return;
+      }
+      const data = (await resp.json()) as {
+        feed?: {
+          entry?: Array<{
+            title?: { $t?: string };
+            published?: { $t?: string };
+            link?: Array<{ rel?: string; href?: string }>;
+            media$thumbnail?: { url?: string };
+          }>;
+        };
+      };
+      const entries = Array.isArray(data?.feed?.entry) ? data.feed.entry : [];
+      const posts = entries
+        .map((entry) => {
+          const altLink = entry.link?.find((l) => l.rel === 'alternate')?.href || '';
+          const thumb = entry.media$thumbnail?.url || '';
+          return {
+            title: sanitizeText(entry.title?.$t || '', 120),
+            url: isSafeHttpUrl(altLink) ? altLink : '',
+            thumbnail: isSafeHttpUrl(thumb) ? thumb : undefined,
+            published: sanitizeText(entry.published?.$t || '', 32),
+          };
+        })
+        .filter((p) => p.title && p.url);
+      res.json({ posts });
+    } catch {
+      res.json({ posts: [] });
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+
+  // Persistent catalog cache so newly added movies/posts always float to the top of Trending
+  interface LiveCatalogRecord {
+    id: string;
+    title: string;
+    subtitle: string;
+    category: string;
+    siteId: string;
+    serverName: string;
+    url: string;
+    downloadUrl?: string;
+    posterUrl?: string;
+    year?: string;
+    views?: string;
+    quality?: string;
+    language?: string;
+    accentHex: string;
+    playableDirect?: boolean;
+    isLiveFetched: boolean;
+    isNew?: boolean;
+    firstSeenAt: number;
+  }
+
+  const CATALOG_CACHE_FILE = path.resolve(DATA_DIR, 'catalog-cache.json');
+  let catalogFirstSeen = new Map<string, number>();
+  let lastLiveCatalog: LiveCatalogRecord[] = [];
+  let lastCatalogSyncAt = 0;
+
+  try {
+    if (fs.existsSync(CATALOG_CACHE_FILE)) {
+      const parsedCache = JSON.parse(fs.readFileSync(CATALOG_CACHE_FILE, 'utf8')) as {
+        firstSeen?: Record<string, number>;
+        items?: LiveCatalogRecord[];
+        syncedAt?: number;
+      };
+      if (parsedCache.firstSeen && typeof parsedCache.firstSeen === 'object') {
+        catalogFirstSeen = new Map(Object.entries(parsedCache.firstSeen));
+      }
+      if (Array.isArray(parsedCache.items)) {
+        lastLiveCatalog = parsedCache.items;
+      }
+      if (typeof parsedCache.syncedAt === 'number') {
+        lastCatalogSyncAt = parsedCache.syncedAt;
+      }
+    }
+  } catch {
+    // Ignore corrupted cache
+  }
+
+  const saveCatalogCache = () => {
+    try {
+      ensureDataDir();
+      const firstSeenObj: Record<string, number> = {};
+      // Keep newest 500 URL timestamps
+      const entries = Array.from(catalogFirstSeen.entries())
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 500);
+      for (const [k, v] of entries) firstSeenObj[k] = v;
+      const tmp = path.resolve(DATA_DIR, `catalog-cache.${process.pid}.${Date.now()}.tmp`);
+      if (!tmp.startsWith(DATA_DIR + path.sep) || !CATALOG_CACHE_FILE.startsWith(DATA_DIR + path.sep)) return;
+      fs.writeFileSync(
+        tmp,
+        JSON.stringify({ firstSeen: firstSeenObj, items: lastLiveCatalog.slice(0, 120), syncedAt: lastCatalogSyncAt }),
+        'utf8'
+      );
+      fs.renameSync(tmp, CATALOG_CACHE_FILE);
+    } catch {
+      // Quietly ignore cache write errors
+    }
+  };
+
+  const guessMediaCategory = (text: string): string => {
+    const s = text.toLowerCase();
+    if (/series|season|episode|s0\d|e0\d|web series|tv show|k-drama|kdrama/.test(s)) return 'Web Series';
+    if (/bangla|natok|dhallywood|kolkata|telefilm|bengali/.test(s)) return 'Bangla & Natok';
+    if (/south|tamil|telugu|malayalam|kannada|dubbed/.test(s)) return 'South Indian';
+    if (/anime|cartoon|animation|kids|gintama|demon/.test(s)) return 'Anime & Kids';
+    if (/hindi|bollywood|indian|pun?jabi|marathi|desi/.test(s)) return 'Indian Movies';
+    if (/english|hollywood|american|british|usa|netflix|concert/.test(s)) return 'English Movies';
+    if (/sport|cricket|football|match|ipl|bpl/.test(s)) return 'Sports';
+    if (/live|tv|channel|news/.test(s)) return 'Live TV';
+    if (/game|software|app|iso|pc /.test(s)) return 'Software & Games';
+    return 'Movies';
+  };
+
+  const extractQualityTag = (text: string): string | undefined => {
+    const q = text.match(/\b(4K\s*WEB-?DL|2160P\s*WEB-?DL|1080P\s*WEB-?DL|720P\s*WEB-?DL|4K|2160P|1080P|720P|WEB-?DL|BLURAY|HDRIP|FHD|HD)\b/i);
+    return q ? q[1].toUpperCase().replace(/\s+/g, ' ') : undefined;
+  };
+
+  const extractYearTag = (text: string): string | undefined => {
+    const m = text.match(/\b(202[0-9]|201[0-9]|200[0-9]|19[89][0-9])\b/);
+    return m ? m[1] : undefined;
+  };
+
+  const stampFirstSeen = (url: string, fallbackNow: number): { firstSeenAt: number; isNew: boolean } => {
+    const existing = catalogFirstSeen.get(url);
+    if (existing) {
+      return {
+        firstSeenAt: existing,
+        isNew: fallbackNow - existing < 72 * 60 * 60 * 1000,
+      };
+    }
+    catalogFirstSeen.set(url, fallbackNow);
+    return { firstSeenAt: fallbackNow, isNew: true };
+  };
+
+  // Helper: allowlist poster proxy hosts strictly from registered db.sites (+ Blogger CDNs)
+  const isAllowedPosterHost = (hostname: string): boolean => {
+    const h = hostname.toLowerCase().replace(/^www\./, '');
+    if (h.endsWith('googleusercontent.com') || h.endsWith('blogspot.com') || h.endsWith('tmdb.org')) {
+      return true;
+    }
+    for (const site of db.sites) {
+      const urls = [site.url, ...(site.backupUrls || [])];
+      for (const u of urls) {
+        try {
+          const baseHost = new URL(u).hostname.toLowerCase().replace(/^www\./, '');
+          if (h === baseHost || h.endsWith('.' + baseHost)) return true;
+        } catch {
+          // ignore
+        }
+      }
+    }
+    return false;
+  };
+
+  const toProxiedPosterUrl = (rawUrl: string): string => {
+    if (!rawUrl || !isSafeHttpUrl(rawUrl)) return '';
+    // Proxy http:// posters (and cross-origin BDIX posters) through our server so HTTPS previews never block them
+    if (rawUrl.startsWith('http://')) {
+      return `/api/catalog/poster?url=${encodeURIComponent(rawUrl)}`;
+    }
+    return rawUrl;
+  };
+
+  // Safe image proxy strictly for allowlisted BDIX/registered site poster URLs
+  app.get('/api/catalog/poster', async (req, res) => {
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+    if (!rawUrl || !isSafeHttpUrl(rawUrl)) {
+      res.status(400).end();
+      return;
+    }
+    let parsed: URL;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      res.status(400).end();
+      return;
+    }
+    const allowBdixScrape = process.env.ALLOW_BDIX_SCRAPE === 'true';
+    if (!isAllowedPosterHost(parsed.hostname)) {
+      res.status(403).end();
+      return;
+    }
+    if (!allowBdixScrape && isPrivateOrLocalHostname(parsed.hostname)) {
+      res.status(403).end();
+      return;
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    try {
+      const resp = await fetch(parsed.toString(), {
+        signal: controller.signal,
+        headers: {
+          'User-Agent': 'Mozilla/5.0 FanTaMediaBot/1.0',
+          Referer: `${parsed.origin}/`,
+        },
+      });
+      if (!resp.ok) {
+        res.status(404).end();
+        return;
+      }
+      const ctype = resp.headers.get('content-type') || '';
+      if (!ctype.startsWith('image/')) {
+        res.status(415).end();
+        return;
+      }
+      const buf = Buffer.from(await resp.arrayBuffer());
+      if (buf.length === 0 || buf.length > 4 * 1024 * 1024) {
+        res.status(413).end();
+        return;
+      }
+      res.setHeader('Content-Type', ctype);
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.send(buf);
+    } catch {
+      res.status(502).end();
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+
+  // Dedicated section-aware parser for Showtime BD (real 2026 Hollywood/Bollywood/South/Bangla/Trending posters)
+  const parseShowTimeSections = (html: string, baseUrl: string, site: BdixSite): LiveCatalogRecord[] => {
+    const out: LiveCatalogRecord[] = [];
+    const seen = new Set<string>();
+    const now = Date.now();
+
+    const mapSectionCategory = (heading: string): { category: string; isTrending: boolean } => {
+      const h = heading.toLowerCase();
+      if (h.includes('trending') || h.includes('must watch') || h.includes('popular')) {
+        return { category: 'Movies', isTrending: true };
+      }
+      if (h.includes('hollywood') || h.includes('english')) return { category: 'English Movies', isTrending: false };
+      if (h.includes('bollywood') || h.includes('hindi') || h.includes('indian')) return { category: 'Indian Movies', isTrending: false };
+      if (h.includes('tamil') || h.includes('telugu') || h.includes('south')) return { category: 'South Indian', isTrending: false };
+      if (h.includes('bangla') || h.includes('natok')) return { category: 'Bangla & Natok', isTrending: false };
+      if (h.includes('animation') || h.includes('anime') || h.includes('kids')) return { category: 'Anime & Kids', isTrending: false };
+      if (h.includes('series') || h.includes('tv show')) return { category: 'Web Series', isTrending: false };
+      return { category: 'Movies', isTrending: false };
+    };
+
+    // Parse `<article class="featured-card">` carousel items first (Must Watch / Trending)
+    const featuredRegex = /<article\s+class="featured-card"[^>]*>([\s\S]*?)<\/article>/gi;
+    let fm: RegExpExecArray | null;
+    while ((fm = featuredRegex.exec(html)) !== null && out.length < 18) {
+      const block = fm[1];
+      const hrefM = block.match(/href=["']([^"']+)["']/i);
+      const imgM = block.match(/<img[^>]+src=["']([^"']+)["']/i);
+      const titleM = block.match(/class="featured-title"[^>]*>([\s\S]*?)<\/a>/i) || block.match(/alt=["']([^"']+)["']/i);
+      if (!hrefM?.[1] || !imgM?.[1] || !titleM?.[1]) continue;
+      let absUrl = '';
+      let absPoster = '';
+      try {
+        absUrl = new URL(hrefM[1].trim(), baseUrl).toString();
+        absPoster = new URL(imgM[1].trim(), baseUrl).toString();
+      } catch {
+        continue;
+      }
+      if (!isSafeHttpUrl(absUrl) || !isSafeHttpUrl(absPoster) || seen.has(absUrl)) continue;
+      seen.add(absUrl);
+      const rawTitle = titleM[1].replace(/<[^>]+>/g, '').replace(/&amp;/g, '&').trim();
+      const year = extractYearTag(rawTitle) || '2026';
+      const quality = extractQualityTag(rawTitle) || 'HD';
+      const cleanTitle = rawTitle.replace(/\(\d{4}\)/g, '').replace(/\b(WEB-?DL|HDTC|CAMRIP|HDRIP|BLURAY|4K|1080P|720P)\b/gi, '').replace(/\s{2,}/g, ' ').trim();
+      const { firstSeenAt, isNew } = stampFirstSeen(absUrl, now - out.length * 1000);
+      out.push({
+        id: `live-${site.id}-${crypto.createHash('md5').update(absUrl).digest('hex').slice(0, 8)}`,
+        title: cleanTitle || rawTitle,
+        subtitle: `Trending now on ${site.name}`,
+        category: guessMediaCategory(rawTitle),
+        siteId: site.id,
+        serverName: site.name,
+        url: absUrl,
+        posterUrl: toProxiedPosterUrl(absPoster),
+        year,
+        quality,
+        language: /hindi/i.test(rawTitle) ? 'Hindi Dubbed' : 'HD Stream',
+        accentHex: '#F97316',
+        isLiveFetched: true,
+        isNew: isNew || out.length < 8,
+        firstSeenAt,
+      });
+    }
+
+    // Split by `<span class="h33">Section Title</span>` to categorize every real poster accurately
+    const sectionParts = html.split(/<span\s+class="h33">([^<]+)<\/span>/i);
+    for (let i = 1; i < sectionParts.length; i += 2) {
+      const heading = sectionParts[i].trim();
+      const body = sectionParts[i + 1] || '';
+      const { category, isTrending } = mapSectionCategory(heading);
+      const cardRegex = /<div\s+class="single_movie[\s\S]*?<figcaption>([\s\S]*?)<\/figcaption>/gi;
+      const figRegex = /<div\s+class="single_movie[\s\S]*?<\/div>\s*<\/li>/gi;
+      const blocks = body.match(figRegex) || body.match(cardRegex) || [];
+      let countInSec = 0;
+      for (const blk of blocks) {
+        if (countInSec >= 10) break;
+        const hrefM = blk.match(/href=["']([^"']+\/SingleMovie\/\d+[^"']*)["']/i) || blk.match(/href=["']([^"']+)["']/i);
+        const imgM = blk.match(/<img[^>]+src=["']([^"']+)["']/i);
+        const capM = blk.match(/<figcaption>([\s\S]*?)<\/figcaption>/i);
+        if (!hrefM?.[1] || !imgM?.[1]) continue;
+        let absUrl = '';
+        let absPoster = '';
+        try {
+          absUrl = new URL(hrefM[1].trim(), baseUrl).toString();
+          absPoster = new URL(imgM[1].trim(), baseUrl).toString();
+        } catch {
+          continue;
+        }
+        if (!isSafeHttpUrl(absUrl) || !isSafeHttpUrl(absPoster) || seen.has(absUrl)) continue;
+        const rawCap = (capM?.[1] || '').replace(/<[^>]+>/g, ' ').replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim();
+        const fileFallback = decodeURIComponent(absPoster.split('/').pop() || '')
+          .replace(/\.(jpg|jpeg|png|webp)$/i, '')
+          .replace(/_/g, ' ')
+          .trim();
+        const rawTitle = rawCap.length >= 3 ? rawCap : fileFallback;
+        if (!rawTitle || rawTitle.length < 2) continue;
+
+        const year = extractYearTag(rawTitle) || extractYearTag(absPoster) || '2026';
+        const quality = extractQualityTag(rawTitle) || extractQualityTag(absPoster) || 'HD';
+        const sizeM = blk.match(/<h6>\s*([^<]+?)\s*<\/h6>/i);
+        const views = sizeM?.[1]?.replace(/<[^>]+>/g, '').trim() || undefined;
+        const cleanTitle = rawTitle
+          .replace(/\(\d{4}\)/g, '')
+          .replace(/\b(4K|2160P|1080P|720P|WEB-?DL|WEBRIP|HDTC|CAMRIP|HDRIP|BLURAY|WEBHD)\b/gi, '')
+          .replace(/\s{2,}/g, ' ')
+          .trim() || rawTitle;
+
+        seen.add(absUrl);
+        const { firstSeenAt, isNew } = stampFirstSeen(absUrl, now - (out.length + 1) * 1000);
+        out.push({
+          id: `live-${site.id}-${crypto.createHash('md5').update(absUrl).digest('hex').slice(0, 8)}`,
+          title: cleanTitle,
+          subtitle: `${heading} · Live from ${site.name}`,
+          category: isTrending ? guessMediaCategory(rawTitle) : category,
+          siteId: site.id,
+          serverName: site.name,
+          url: absUrl,
+          posterUrl: toProxiedPosterUrl(absPoster),
+          year,
+          views,
+          quality,
+          language: heading.includes('Bollywood') ? 'Hindi' : heading.includes('Tamil') ? 'South / Dubbed' : heading.includes('Bangla') ? 'Bangla' : heading.includes('Hollywood') ? 'English' : 'HD',
+          accentHex: heading.includes('Bollywood') ? '#DC2626' : '#F97316',
+          isLiveFetched: true,
+          isNew: isTrending || isNew,
+          firstSeenAt,
+        });
+        countInSec++;
+      }
+    }
+    return out;
+  };
+
+  const parsePosterHtmlCards = (html: string, baseUrl: string, site: BdixSite): LiveCatalogRecord[] => {
+    if (baseUrl.includes('showtimebd.com') && html.includes('single_movie')) {
+      return parseShowTimeSections(html, baseUrl, site);
+    }
+    const out: LiveCatalogRecord[] = [];
+    const seen = new Set<string>();
+    const now = Date.now();
+    // Match anchor cards (works for MovieHaat, DFlix/DiscoveryFTP, CircleFTP & generic FTP indexes)
+    const anchorRegex = /<a\s+[^>]*href=["']([^"'#]+)["'][^>]*>([\s\S]*?)<\/a>/gi;
+    let match: RegExpExecArray | null;
+    while ((match = anchorRegex.exec(html)) !== null && out.length < 30) {
+      const rawHref = match[1].trim();
+      const innerHtml = match[2];
+      const surrounding = html.slice(Math.max(0, match.index - 220), Math.min(html.length, match.index + match[0].length + 220));
+      if (!rawHref || rawHref === '../' || rawHref.startsWith('javascript:') || rawHref.startsWith('mailto:')) continue;
+      let absUrl = '';
+      try {
+        absUrl = new URL(rawHref, baseUrl).toString();
+      } catch {
+        continue;
+      }
+      if (!isSafeHttpUrl(absUrl) || seen.has(absUrl)) continue;
+
+      // Support lazy-loaded posters (data-src, data-lazy-src, data-original, src, CSS background-image)
+      const imgMatch =
+        innerHtml.match(/<img[^>]+(?:data-src|data-lazy-src|data-original|src)=["']([^"']+)["']/i) ||
+        surrounding.match(/<img[^>]+(?:data-src|data-lazy-src|data-original|src)=["']([^"']+)["']/i) ||
+        innerHtml.match(/url\(["']?([^"')]+)["']?\)/i) ||
+        surrounding.match(/url\(["']?([^"')]+)["']?\)/i);
+
+      let posterUrl: string | undefined;
+      if (imgMatch?.[1] && !imgMatch[1].startsWith('data:')) {
+        try {
+          const pAbs = new URL(imgMatch[1], baseUrl).toString();
+          if (isSafeHttpUrl(pAbs)) posterUrl = toProxiedPosterUrl(pAbs);
+        } catch {
+          // ignore
+        }
+      }
+
+      if (!posterUrl) continue; // Only include items with real poster thumbnails!
+
+      const altMatch = innerHtml.match(/alt=["']([^"']{3,90})["']/i);
+      const rawText = innerHtml
+        .replace(/<[^>]+>/g, ' ')
+        .replace(/&amp;/g, '&')
+        .replace(/&nbsp;/g, ' ')
+        .replace(/&#8217;/g, "'")
+        .replace(/\s+/g, ' ')
+        .trim()
+        .replace(/\/$/, '');
+
+      const titleCandidate = (rawText.length >= 3 ? rawText : altMatch?.[1] || '').trim();
+      if (!titleCandidate || titleCandidate.length < 3 || titleCandidate.length > 90) continue;
+      if (/^(home|login|register|contact|about|menu|search|privacy|terms|view all|parent directory|name|last modified|size|description|movies|series|next|prev|previous|page \d+|circleftp\.net)$/i.test(titleCandidate)) {
+        continue;
+      }
+
+      const plainContext = surrounding.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
+      const year = extractYearTag(titleCandidate) || extractYearTag(plainContext);
+      const quality = extractQualityTag(titleCandidate) || extractQualityTag(plainContext);
+      const viewsMatch = plainContext.match(/\b(\d+(?:\.\d+)?[KM])\b|\bview[s]?\s*:?\s*(\d{2,6})\b/i);
+      const views = viewsMatch ? (viewsMatch[1] || viewsMatch[2]) : undefined;
+      const cleanTitle = titleCandidate
+        .replace(/\b(4K|2160P|1080P|720P)\s*(WEB-?DL|BLURAY|HDRIP)?\b/gi, '')
+        .replace(/\s{2,}/g, ' ')
+        .trim() || titleCandidate;
+
+      const isPlayable = /\.(mp4|mkv|webm|m3u8)(\?|$)/i.test(absUrl);
+      const { firstSeenAt, isNew } = stampFirstSeen(absUrl, now);
+      seen.add(absUrl);
+      out.push({
+        id: `live-${site.id}-${crypto.createHash('md5').update(absUrl).digest('hex').slice(0, 8)}`,
+        title: cleanTitle,
+        subtitle: isPlayable ? 'Direct stream or download ready' : `Newly pulled from ${site.name}`,
+        category: guessMediaCategory(`${cleanTitle} ${absUrl} ${plainContext.slice(0, 120)}`),
+        siteId: site.id,
+        serverName: site.name,
+        url: absUrl,
+        downloadUrl: isPlayable ? absUrl : undefined,
+        posterUrl,
+        year,
+        views,
+        quality,
+        language: site.isBdixOnly ? 'BDIX Direct' : 'Online',
+        accentHex: site.id === 'site-moviehaat' ? '#DC2626' : '#F97316',
+        playableDirect: isPlayable,
+        isLiveFetched: true,
+        isNew,
+        firstSeenAt,
+      });
+    }
+    return out;
+  };
+
+  async function refreshLiveCatalog(force = false): Promise<LiveCatalogRecord[]> {
+    const now = Date.now();
+    // Reuse recent cache for 2 minutes unless forced
+    if (!force && lastLiveCatalog.length > 0 && now - lastCatalogSyncAt < 2 * 60 * 1000) {
+      return lastLiveCatalog;
+    }
+
+    const pulled: LiveCatalogRecord[] = [];
+    const allowBdixScrape = process.env.ALLOW_BDIX_SCRAPE === 'true';
+    const targetSites = db.sites.filter((s) => s.isActive && s.isPrimary).slice(0, 10);
+
+    await Promise.all(
+      targetSites.map(async (site) => {
+        const urlsToTry = Array.from(
+          new Set([site.url, ...(site.backupUrls || [])].filter((u) => isSafeHttpUrl(u)))
+        ).slice(0, 2);
+
+        for (const targetUrl of urlsToTry) {
+          let parsed: URL;
+          try {
+            parsed = new URL(targetUrl);
+          } catch {
+            continue;
+          }
+          if (!allowBdixScrape && isPrivateOrLocalHostname(parsed.hostname)) continue;
+
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 5000);
+          try {
+            if (parsed.hostname.includes('blogspot.com')) {
+              const feedResp = await fetch(
+                `https://${parsed.hostname}/feeds/posts/default?alt=json&max-results=14`,
+                { signal: controller.signal }
+              );
+              if (!feedResp.ok) continue;
+              const json = (await feedResp.json()) as {
+                feed?: {
+                  entry?: Array<{
+                    title?: { $t?: string };
+                    published?: { $t?: string };
+                    link?: Array<{ rel?: string; href?: string }>;
+                    media$thumbnail?: { url?: string };
+                    category?: Array<{ term?: string }>;
+                  }>;
+                };
+              };
+              const entries = Array.isArray(json?.feed?.entry) ? json.feed.entry : [];
+              for (const e of entries) {
+                const title = sanitizeText(e.title?.$t || '', 90);
+                const alt = e.link?.find((l) => l.rel === 'alternate')?.href || '';
+                if (!title || !isSafeHttpUrl(alt)) continue;
+                const thumb = e.media$thumbnail?.url?.replace('/s72-c/', '/w400-h600-c/');
+                if (!thumb || !isSafeHttpUrl(thumb)) continue;
+                const term = e.category?.[0]?.term || '';
+                const publishedMs = e.published?.$t ? Date.parse(e.published.$t) : now;
+                const { firstSeenAt, isNew } = stampFirstSeen(
+                  alt,
+                  Number.isFinite(publishedMs) ? publishedMs : now
+                );
+                pulled.push({
+                  id: `live-${site.id}-${crypto.createHash('md5').update(alt).digest('hex').slice(0, 8)}`,
+                  title,
+                  subtitle: term ? `${term} · Live from ${site.name}` : `Latest post on ${site.name}`,
+                  category: guessMediaCategory(`${term} ${title}`),
+                  siteId: site.id,
+                  serverName: site.name,
+                  url: alt,
+                  posterUrl: toProxiedPosterUrl(thumb),
+                  year: extractYearTag(e.published?.$t || title) || '2026',
+                  quality: extractQualityTag(title) || 'HD',
+                  language: 'Bangla',
+                  accentHex: '#F97316',
+                  isLiveFetched: true,
+                  isNew,
+                  firstSeenAt,
+                });
+              }
+              break;
+            }
+
+            // Skip WP probe for Showtime BD since it has a dedicated section parser
+            if (!parsed.hostname.includes('showtimebd.com')) {
+              const wpController = new AbortController();
+              const wpTimer = setTimeout(() => wpController.abort(), 2200);
+              let wpFound = false;
+              try {
+                const wpResp = await fetch(
+                  `${parsed.origin}/wp-json/wp/v2/posts?_embed=1&per_page=16&orderby=date&order=desc`,
+                  { signal: wpController.signal, headers: { 'User-Agent': 'Mozilla/5.0 FanTaMediaBot/1.0' } }
+                );
+                if (wpResp.ok) {
+                  const posts = (await wpResp.json()) as Array<{
+                    link?: string;
+                    date?: string;
+                    title?: { rendered?: string };
+                    _embedded?: { 'wp:featuredmedia'?: Array<{ source_url?: string }> };
+                  }>;
+                  if (Array.isArray(posts) && posts.length > 0) {
+                    for (const post of posts) {
+                      const pUrl = post.link || '';
+                      const pTitle = sanitizeText(
+                        (post.title?.rendered || '').replace(/<[^>]+>/g, '').replace(/&#8217;/g, "'").replace(/&amp;/g, '&'),
+                        90
+                      );
+                      const poster = post._embedded?.['wp:featuredmedia']?.[0]?.source_url;
+                      if (!pTitle || !isSafeHttpUrl(pUrl) || !poster || !isSafeHttpUrl(poster)) continue;
+                      const pubMs = post.date ? Date.parse(post.date) : now;
+                      const { firstSeenAt, isNew } = stampFirstSeen(
+                        pUrl,
+                        Number.isFinite(pubMs) ? pubMs : now
+                      );
+                      pulled.push({
+                        id: `live-${site.id}-${crypto.createHash('md5').update(pUrl).digest('hex').slice(0, 8)}`,
+                        title: pTitle,
+                        subtitle: `Latest on ${site.name}`,
+                        category: guessMediaCategory(`${pTitle} ${pUrl}`),
+                        siteId: site.id,
+                        serverName: site.name,
+                        url: pUrl,
+                        posterUrl: toProxiedPosterUrl(poster),
+                        year: extractYearTag(post.date || pTitle) || '2026',
+                        quality: extractQualityTag(pTitle) || 'HD',
+                        language: site.isBdixOnly ? 'BDIX Direct' : 'Online',
+                        accentHex: site.id === 'site-moviehaat' ? '#DC2626' : '#F97316',
+                        isLiveFetched: true,
+                        isNew,
+                        firstSeenAt,
+                      });
+                    }
+                    wpFound = true;
+                  }
+                }
+              } catch {
+                // Fall through to HTML poster scraping
+              } finally {
+                clearTimeout(wpTimer);
+              }
+              if (wpFound) break;
+            }
+
+            const resp = await fetch(parsed.toString(), {
+              signal: controller.signal,
+              headers: { 'User-Agent': 'Mozilla/5.0 FanTaMediaBot/1.0' },
+            });
+            if (!resp.ok) continue;
+            const html = (await resp.text()).slice(0, 350_000);
+            const parsedCards = parsePosterHtmlCards(html, parsed.toString(), site);
+            if (parsedCards.length > 0) {
+              pulled.push(...parsedCards);
+              break;
+            }
+          } catch {
+            // Silently skip unreachable sites and try next mirror
+          } finally {
+            clearTimeout(timer);
+          }
+        }
+      })
+    );
+
+    // Deduplicate and ALWAYS sort newest first so Trending shows newly added content automatically
+    const dedup = new Map<string, LiveCatalogRecord>();
+    for (const item of pulled) {
+      if (!dedup.has(item.url)) dedup.set(item.url, item);
+    }
+    const sorted = Array.from(dedup.values())
+      .sort((a, b) => b.firstSeenAt - a.firstSeenAt)
+      .slice(0, 120);
+
+    if (sorted.length > 0) {
+      lastLiveCatalog = sorted;
+      lastCatalogSyncAt = now;
+      saveCatalogCache();
+    }
+    return sorted.length > 0 ? sorted : lastLiveCatalog;
+  }
+
+  // Auto-pull fresh posters & newly added movies every 15 minutes in the background
+  setInterval(() => {
+    void refreshLiveCatalog(true);
+  }, 15 * 60 * 1000);
+
+  // Live catalog extractor strictly for sites registered in db.sites (no arbitrary URL SSRF)
+  app.get('/api/catalog/live-items', async (req, res) => {
+    const force = req.query.force === '1';
+    const items = await refreshLiveCatalog(force);
+    res.json({
+      items,
+      checkedAt: lastCatalogSyncAt ? new Date(lastCatalogSyncAt).toISOString() : new Date().toISOString(),
+    });
+  });
+
+  // Server-side reachability check strictly for PUBLIC hosts (private BDIX IPs checked by browser directly)
+  app.post('/api/check-public-urls', async (req, res) => {
+    const urls = Array.isArray(req.body?.urls) ? req.body.urls.slice(0, 30) : [];
+    const results: Record<string, { status: 'working' | 'slow' | 'unreachable'; latencyMs?: number }> = {};
+
+    await Promise.all(
+      urls.map(async (raw: unknown) => {
+        if (typeof raw !== 'string' || !isSafeHttpUrl(raw)) return;
+        let parsed: URL;
+        try {
+          parsed = new URL(raw);
+        } catch {
+          return;
+        }
+        if (isPrivateOrLocalHostname(parsed.hostname)) {
+          return;
+        }
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 3500);
+        const start = Date.now();
+        try {
+          const response = await fetch(parsed.toString(), {
+            method: 'HEAD',
+            signal: controller.signal,
+            redirect: 'manual',
+          });
+          const elapsed = Date.now() - start;
+          if (response.status < 500 && response.status !== 404) {
+            results[raw] = { status: elapsed > 1200 ? 'slow' : 'working', latencyMs: elapsed };
+          } else {
+            results[raw] = { status: 'unreachable', latencyMs: elapsed };
+          }
+        } catch {
+          results[raw] = { status: 'unreachable' };
+        } finally {
+          clearTimeout(timer);
+        }
+      })
+    );
+
+    res.json({ results });
+  });
+
+  // Admin auth status
+  app.get('/api/admin/status', (req, res) => {
+    const token = extractBearerToken(req);
+    const expiresAt = token ? sessions.get(token) : undefined;
+    const authenticated = Boolean(expiresAt && expiresAt > Date.now());
+    res.json({
+      configured: isAdminConfigured(),
+      usesEnvPasscode: getEnvPasscode().length > 0,
+      authenticated,
+    });
+  });
+
+  // First-run one-time admin claim (locked once claimed or when ADMIN_PASSCODE is set)
+  app.post('/api/admin/claim', (req, res) => {
+    if (getEnvPasscode().length > 0 || Boolean(db.adminAuth?.passwordHash)) {
+      res.status(409).json({ error: 'Admin password is already configured. Please sign in.' });
+      return;
+    }
+    const password = typeof req.body?.password === 'string' ? req.body.password.trim() : '';
+    if (password.length < 6 || password.length > 128) {
+      res.status(400).json({ error: 'Choose a password between 6 and 128 characters.' });
+      return;
+    }
+    const salt = crypto.randomBytes(16).toString('hex');
+    const passwordHash = hashPasswordScrypt(password, salt);
+    db.adminAuth = {
+      passwordHash,
+      salt,
+      claimedAt: new Date().toISOString(),
+    };
+    saveDatabase(db);
+    const token = issueSessionToken();
+    res.status(201).json({ token, configured: true });
+  });
+
+  app.post('/api/admin/login', (req, res) => {
+    const password = typeof req.body?.password === 'string' ? req.body.password.trim() : '';
+    if (!isAdminConfigured()) {
+      res.status(400).json({ error: 'Admin password has not been set up yet.' });
+      return;
+    }
+    if (!verifyAdminPassword(password)) {
+      res.status(401).json({ error: 'Incorrect admin password.' });
+      return;
+    }
+    const token = issueSessionToken();
+    res.json({ token });
+  });
+
+  app.post('/api/admin/logout', (req, res) => {
+    const token = extractBearerToken(req);
+    if (token) sessions.delete(token);
+    res.json({ ok: true });
+  });
+
+  // Admin CRUD: Channels
+  app.post('/api/admin/channels', requireAdmin, (req, res) => {
+    const body = req.body || {};
+    const name = sanitizeText(body.name, 64);
+    const streamUrl = sanitizeText(body.streamUrl, 500);
+    if (!name || !isSafeHttpUrl(streamUrl)) {
+      res.status(400).json({ error: 'Valid channel name and http(s) stream URL are required.' });
+      return;
+    }
+    const category: ChannelCategory = VALID_CHANNEL_CATEGORIES.has(body.category)
+      ? body.category
+      : 'Bangla';
+    const kind: StreamKind = VALID_STREAM_KINDS.has(body.kind) ? body.kind : 'hls';
+    const backupUrl = sanitizeText(body.backupUrl, 500);
+    const nextNumber =
+      Number.isFinite(Number(body.number)) && Number(body.number) > 0
+        ? Math.floor(Number(body.number))
+        : db.channels.reduce((max, c) => Math.max(max, c.number), 0) + 1;
+
+    const channel: TVChannel = {
+      id: `ch-${crypto.randomBytes(6).toString('hex')}`,
+      number: nextNumber,
+      name,
+      category,
+      streamUrl,
+      backupUrl: backupUrl && isSafeHttpUrl(backupUrl) ? backupUrl : undefined,
+      kind,
+      quality: ['HD', 'FHD', 'SD', '4K'].includes(body.quality) ? body.quality : 'HD',
+      language: sanitizeText(body.language, 32) || 'Bangla',
+      sourceName: sanitizeText(body.sourceName, 48) || 'Admin Source',
+      isPrimary: Boolean(body.isPrimary),
+      isActive: body.isActive !== false,
+      logoText: (sanitizeText(body.logoText, 4) || name.slice(0, 3)).toUpperCase(),
+      accentHex: /^#[0-9a-fA-F]{6}$/.test(body.accentHex || '') ? body.accentHex : '#F97316',
+      downloadable: Boolean(body.downloadable),
+      description: sanitizeText(body.description, 240),
+      order: db.channels.length + 1,
+    };
+
+    db.channels.push(channel);
+    saveDatabase(db);
+    res.status(201).json({ channel });
+  });
+
+  app.put('/api/admin/channels/:id', requireAdmin, (req, res) => {
+    const idx = db.channels.findIndex((c) => c.id === req.params.id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Channel not found' });
+      return;
+    }
+    const existing = db.channels[idx];
+    const body = req.body || {};
+    const streamUrl = body.streamUrl !== undefined ? sanitizeText(body.streamUrl, 500) : existing.streamUrl;
+    if (!isSafeHttpUrl(streamUrl)) {
+      res.status(400).json({ error: 'Valid http(s) stream URL is required.' });
+      return;
+    }
+    const backupUrl =
+      body.backupUrl !== undefined ? sanitizeText(body.backupUrl, 500) : existing.backupUrl || '';
+
+    const updated: TVChannel = {
+      ...existing,
+      number:
+        body.number !== undefined && Number(body.number) > 0
+          ? Math.floor(Number(body.number))
+          : existing.number,
+      name: body.name !== undefined ? sanitizeText(body.name, 64) || existing.name : existing.name,
+      category: VALID_CHANNEL_CATEGORIES.has(body.category) ? body.category : existing.category,
+      streamUrl,
+      backupUrl: backupUrl && isSafeHttpUrl(backupUrl) ? backupUrl : undefined,
+      kind: VALID_STREAM_KINDS.has(body.kind) ? body.kind : existing.kind,
+      quality: ['HD', 'FHD', 'SD', '4K'].includes(body.quality) ? body.quality : existing.quality,
+      language: body.language !== undefined ? sanitizeText(body.language, 32) : existing.language,
+      sourceName: body.sourceName !== undefined ? sanitizeText(body.sourceName, 48) : existing.sourceName,
+      isPrimary: body.isPrimary !== undefined ? Boolean(body.isPrimary) : existing.isPrimary,
+      isActive: body.isActive !== undefined ? Boolean(body.isActive) : existing.isActive,
+      logoText: body.logoText !== undefined ? sanitizeText(body.logoText, 4).toUpperCase() : existing.logoText,
+      accentHex:
+        body.accentHex && /^#[0-9a-fA-F]{6}$/.test(body.accentHex) ? body.accentHex : existing.accentHex,
+      downloadable: body.downloadable !== undefined ? Boolean(body.downloadable) : existing.downloadable,
+      description:
+        body.description !== undefined ? sanitizeText(body.description, 240) : existing.description,
+    };
+
+    db.channels[idx] = updated;
+    saveDatabase(db);
+    res.json({ channel: updated });
+  });
+
+  app.put('/api/admin/channels/reorder', requireAdmin, (req, res) => {
+    const orderedIds: string[] = Array.isArray(req.body?.orderedIds)
+      ? req.body.orderedIds.filter((id: unknown): id is string => typeof id === 'string')
+      : [];
+    if (orderedIds.length === 0) {
+      res.status(400).json({ error: 'orderedIds array is required.' });
+      return;
+    }
+    const orderMap = new Map<string, number>();
+    orderedIds.forEach((id: string, i: number) => orderMap.set(id, i + 1));
+    let tail = orderedIds.length + 1;
+    db.channels = db.channels
+      .map((ch) => ({
+        ...ch,
+        order: orderMap.get(ch.id) ?? tail++,
+      }))
+      .sort((a, b) => (a.order ?? 9999) - (b.order ?? 9999));
+    saveDatabase(db);
+    res.json({ channels: db.channels });
+  });
+
+  app.delete('/api/admin/channels/:id', requireAdmin, (req, res) => {
+    const before = db.channels.length;
+    db.channels = db.channels.filter((c) => c.id !== req.params.id);
+    if (db.channels.length === before) {
+      res.status(404).json({ error: 'Channel not found' });
+      return;
+    }
+    saveDatabase(db);
+    res.json({ ok: true });
+  });
+
+  // Admin CRUD: BDIX FTP / Entertainment Sites
+  app.post('/api/admin/sites', requireAdmin, (req, res) => {
+    const body = req.body || {};
+    const name = sanitizeText(body.name, 72);
+    const url = sanitizeText(body.url, 500);
+    if (!name || !isSafeHttpUrl(url)) {
+      res.status(400).json({ error: 'Valid site name and http(s) URL are required.' });
+      return;
+    }
+    const category: SiteCategory = VALID_SITE_CATEGORIES.has(body.category)
+      ? body.category
+      : 'Movies & Series';
+    const rawBackups = Array.isArray(body.backupUrls) ? body.backupUrls : [];
+    const backupUrls = rawBackups
+      .map((u: unknown) => sanitizeText(u, 500))
+      .filter((u: string) => isSafeHttpUrl(u))
+      .slice(0, 6);
+    const rawTags = Array.isArray(body.tags)
+      ? body.tags
+      : typeof body.tags === 'string'
+        ? body.tags.split(',')
+        : [];
+    const tags = rawTags
+      .map((t: unknown) => sanitizeText(t, 24))
+      .filter(Boolean)
+      .slice(0, 6);
+
+    const site: BdixSite = {
+      id: `site-${crypto.randomBytes(6).toString('hex')}`,
+      name,
+      url,
+      backupUrls,
+      category,
+      isp: sanitizeText(body.isp, 48) || 'BDIX Network',
+      isPrimary: Boolean(body.isPrimary),
+      supportsEmbed: body.supportsEmbed !== false,
+      isBdixOnly: body.isBdixOnly !== false,
+      description: sanitizeText(body.description, 260),
+      tags,
+      isActive: body.isActive !== false,
+      order: db.sites.length + 1,
+    };
+
+    db.sites.push(site);
+    saveDatabase(db);
+    res.status(201).json({ site });
+  });
+
+  app.put('/api/admin/sites/:id', requireAdmin, (req, res) => {
+    const idx = db.sites.findIndex((s) => s.id === req.params.id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Site not found' });
+      return;
+    }
+    const existing = db.sites[idx];
+    const body = req.body || {};
+    const url = body.url !== undefined ? sanitizeText(body.url, 500) : existing.url;
+    if (!isSafeHttpUrl(url)) {
+      res.status(400).json({ error: 'Valid http(s) URL is required.' });
+      return;
+    }
+    const rawBackups = Array.isArray(body.backupUrls) ? body.backupUrls : existing.backupUrls || [];
+    const backupUrls = rawBackups
+      .map((u: unknown) => sanitizeText(u, 500))
+      .filter((u: string) => isSafeHttpUrl(u))
+      .slice(0, 6);
+    const rawTags = Array.isArray(body.tags)
+      ? body.tags
+      : typeof body.tags === 'string'
+        ? body.tags.split(',')
+        : existing.tags;
+    const tags = rawTags
+      .map((t: unknown) => sanitizeText(t, 24))
+      .filter(Boolean)
+      .slice(0, 6);
+
+    const updated: BdixSite = {
+      ...existing,
+      name: body.name !== undefined ? sanitizeText(body.name, 72) || existing.name : existing.name,
+      url,
+      backupUrls,
+      category: VALID_SITE_CATEGORIES.has(body.category) ? body.category : existing.category,
+      isp: body.isp !== undefined ? sanitizeText(body.isp, 48) : existing.isp,
+      isPrimary: body.isPrimary !== undefined ? Boolean(body.isPrimary) : existing.isPrimary,
+      supportsEmbed: body.supportsEmbed !== undefined ? Boolean(body.supportsEmbed) : existing.supportsEmbed,
+      isBdixOnly: body.isBdixOnly !== undefined ? Boolean(body.isBdixOnly) : existing.isBdixOnly,
+      description: body.description !== undefined ? sanitizeText(body.description, 260) : existing.description,
+      tags,
+      isActive: body.isActive !== undefined ? Boolean(body.isActive) : existing.isActive,
+    };
+
+    db.sites[idx] = updated;
+    saveDatabase(db);
+    res.json({ site: updated });
+  });
+
+  app.put('/api/admin/sites/reorder', requireAdmin, (req, res) => {
+    const orderedIds: string[] = Array.isArray(req.body?.orderedIds)
+      ? req.body.orderedIds.filter((id: unknown): id is string => typeof id === 'string')
+      : [];
+    if (orderedIds.length === 0) {
+      res.status(400).json({ error: 'orderedIds array is required.' });
+      return;
+    }
+    const orderMap = new Map<string, number>();
+    orderedIds.forEach((id: string, i: number) => orderMap.set(id, i + 1));
+    let tail = orderedIds.length + 1;
+    db.sites = db.sites
+      .map((s) => ({
+        ...s,
+        order: orderMap.get(s.id) ?? tail++,
+      }))
+      .sort((a, b) => (a.order ?? 9999) - (b.order ?? 9999));
+    saveDatabase(db);
+    res.json({ sites: db.sites });
+  });
+
+  app.delete('/api/admin/sites/:id', requireAdmin, (req, res) => {
+    const before = db.sites.length;
+    db.sites = db.sites.filter((s) => s.id !== req.params.id);
+    if (db.sites.length === before) {
+      res.status(404).json({ error: 'Site not found' });
+      return;
+    }
+    saveDatabase(db);
+    res.json({ ok: true });
+  });
+
+  // Bulk M3U import (either raw text paste or safe public URL fetch)
+  app.post('/api/admin/import-m3u', requireAdmin, async (req, res) => {
+    const rawText = typeof req.body?.m3uText === 'string' ? req.body.m3uText : '';
+    const sourceUrl = typeof req.body?.sourceUrl === 'string' ? req.body.sourceUrl.trim() : '';
+    const sourceLabel = sanitizeText(req.body?.sourceLabel, 40) || 'M3U Import';
+
+    let content = rawText;
+    if (!content && sourceUrl) {
+      let parsed: URL;
+      try {
+        parsed = new URL(sourceUrl);
+      } catch {
+        res.status(400).json({ error: 'Invalid playlist URL.' });
+        return;
+      }
+      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+        res.status(400).json({ error: 'Only http(s) playlist URLs are allowed.' });
+        return;
+      }
+      if (isPrivateOrLocalHostname(parsed.hostname)) {
+        res.status(400).json({ error: 'Private or local network URLs cannot be fetched from the server. Paste the M3U text directly instead.' });
+        return;
+      }
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 8000);
+      try {
+        const resp = await fetch(parsed.toString(), { signal: controller.signal });
+        if (!resp.ok) {
+          res.status(502).json({ error: `Could not fetch playlist (HTTP ${resp.status}).` });
+          return;
+        }
+        content = (await resp.text()).slice(0, 600_000);
+      } catch {
+        res.status(502).json({ error: 'Timed out or failed fetching remote playlist.' });
+        return;
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+    if (!content.trim()) {
+      res.status(400).json({ error: 'Provide either a playlist URL or raw M3U content.' });
+      return;
+    }
+
+    const imported = parseM3uPlaylist(content, sourceLabel);
+    if (imported.length === 0) {
+      res.status(400).json({ error: 'No valid http(s) streams found in that playlist.' });
+      return;
+    }
+
+    const playlistId = `pl-${crypto.randomBytes(5).toString('hex')}`;
+    const existingUrls = new Set(db.channels.map((c) => c.streamUrl));
+    let nextNum = db.channels.reduce((max, c) => Math.max(max, c.number), 0) + 1;
+    let added = 0;
+
+    for (const item of imported) {
+      if (existingUrls.has(item.streamUrl)) continue;
+      existingUrls.add(item.streamUrl);
+      db.channels.push({
+        ...item,
+        id: `ch-${crypto.randomBytes(6).toString('hex')}`,
+        number: nextNum++,
+        order: db.channels.length + 1,
+        playlistId,
+      });
+      added++;
+    }
+
+    if (added > 0) {
+      db.playlists = db.playlists || [];
+      db.playlists.unshift({
+        id: playlistId,
+        name: sourceLabel,
+        kind: rawText.trim() ? 'upload' : 'url',
+        url: !rawText.trim() && isSafeHttpUrl(sourceUrl) ? sourceUrl : undefined,
+        channelCount: added,
+        enabled: true,
+        lastSyncedAt: new Date().toISOString(),
+      });
+    }
+
+    saveDatabase(db);
+    res.json({ added, totalParsed: imported.length, channels: db.channels, playlists: db.playlists });
+  });
+
+  // Upload M3U / M3U8 file directly from Admin Panel with playlist tracking
+  app.post('/api/admin/upload-m3u', requireAdmin, (req, res) => {
+    const rawText = typeof req.body?.m3uText === 'string' ? req.body.m3uText : '';
+    const fileName = sanitizeText(req.body?.fileName, 96) || 'playlist.m3u';
+    const sourceLabel = sanitizeText(req.body?.sourceLabel, 48) || fileName.replace(/\.(m3u8?|txt)$/i, '') || 'Uploaded M3U';
+    const replacePrevious = Boolean(req.body?.replacePrevious);
+
+    if (!rawText.trim()) {
+      res.status(400).json({ error: 'Uploaded file is empty.' });
+      return;
+    }
+
+    const imported = parseM3uPlaylist(rawText.slice(0, 2_500_000), sourceLabel);
+    if (imported.length === 0) {
+      res.status(400).json({ error: 'No valid http(s) stream URLs found inside that M3U file.' });
+      return;
+    }
+
+    db.playlists = db.playlists || [];
+    let playlist = db.playlists.find(
+      (p) => p.name.toLowerCase() === sourceLabel.toLowerCase() && p.kind === 'upload'
+    );
+
+    if (playlist && replacePrevious) {
+      db.channels = db.channels.filter((c) => c.playlistId !== playlist!.id);
+    }
+
+    const playlistId = playlist?.id || `pl-${crypto.randomBytes(5).toString('hex')}`;
+    const existingUrls = new Set(db.channels.map((c) => c.streamUrl));
+    let nextNum = db.channels.reduce((max, c) => Math.max(max, c.number), 0) + 1;
+    let added = 0;
+
+    for (const item of imported) {
+      if (existingUrls.has(item.streamUrl)) continue;
+      existingUrls.add(item.streamUrl);
+      db.channels.push({
+        ...item,
+        id: `ch-${crypto.randomBytes(6).toString('hex')}`,
+        number: nextNum++,
+        order: db.channels.length + 1,
+        playlistId,
+      });
+      added++;
+    }
+
+    const totalForPlaylist = db.channels.filter((c) => c.playlistId === playlistId).length;
+    if (playlist) {
+      playlist.fileName = fileName;
+      playlist.channelCount = totalForPlaylist;
+      playlist.enabled = true;
+      playlist.lastSyncedAt = new Date().toISOString();
+    } else {
+      playlist = {
+        id: playlistId,
+        name: sourceLabel,
+        kind: 'upload',
+        fileName,
+        channelCount: totalForPlaylist,
+        enabled: true,
+        lastSyncedAt: new Date().toISOString(),
+      };
+      db.playlists.unshift(playlist);
+    }
+
+    saveDatabase(db);
+    res.json({
+      playlist,
+      added,
+      totalParsed: imported.length,
+      playlists: db.playlists,
+    });
+  });
+
+  // Manage uploaded/synced playlists (toggle ON/OFF or delete)
+  app.get('/api/admin/playlists', requireAdmin, (_req, res) => {
+    const playlists = (db.playlists || []).map((p) => ({
+      ...p,
+      channelCount: db.channels.filter((c) => c.playlistId === p.id).length,
+    }));
+    res.json({ playlists });
+  });
+
+  app.put('/api/admin/playlists/:id', requireAdmin, (req, res) => {
+    db.playlists = db.playlists || [];
+    const idx = db.playlists.findIndex((p) => p.id === req.params.id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Playlist not found.' });
+      return;
+    }
+    const existing = db.playlists[idx];
+    const nextEnabled =
+      req.body?.enabled !== undefined ? Boolean(req.body.enabled) : existing.enabled;
+    const nextName =
+      req.body?.name !== undefined ? sanitizeText(req.body.name, 48) || existing.name : existing.name;
+
+    db.playlists[idx] = {
+      ...existing,
+      name: nextName,
+      enabled: nextEnabled,
+    };
+
+    if (req.body?.enabled !== undefined) {
+      db.channels = db.channels.map((ch) =>
+        ch.playlistId === existing.id ? { ...ch, isActive: nextEnabled } : ch
+      );
+    }
+
+    saveDatabase(db);
+    res.json({ playlist: db.playlists[idx], playlists: db.playlists });
+  });
+
+  app.delete('/api/admin/playlists/:id', requireAdmin, (req, res) => {
+    db.playlists = db.playlists || [];
+    const target = db.playlists.find((p) => p.id === req.params.id);
+    if (!target) {
+      res.status(404).json({ error: 'Playlist not found.' });
+      return;
+    }
+    const removeChannels = req.query.keepChannels !== 'true';
+    db.playlists = db.playlists.filter((p) => p.id !== target.id);
+    if (removeChannels) {
+      db.channels = db.channels.filter((ch) => ch.playlistId !== target.id);
+    } else {
+      db.channels = db.channels.map((ch) =>
+        ch.playlistId === target.id ? { ...ch, playlistId: undefined } : ch
+      );
+    }
+    saveDatabase(db);
+    res.json({ ok: true, playlists: db.playlists });
+  });
+
+  // Bulk save channels extracted client-side from user's APK / JSON / M3U file
+  app.post('/api/admin/channels-bulk', requireAdmin, (req, res) => {
+    const items = Array.isArray(req.body?.channels) ? req.body.channels.slice(0, 300) : [];
+    if (items.length === 0) {
+      res.status(400).json({ error: 'No channels provided.' });
+      return;
+    }
+
+    const existingUrls = new Set(db.channels.map((c) => c.streamUrl));
+    let nextNum = db.channels.reduce((max, c) => Math.max(max, c.number), 0) + 1;
+    let added = 0;
+
+    for (const raw of items) {
+      if (!raw || typeof raw !== 'object') continue;
+      const streamUrl = sanitizeText(raw.streamUrl, 500);
+      const name = sanitizeText(raw.name, 64);
+      if (!name || !isSafeHttpUrl(streamUrl) || existingUrls.has(streamUrl)) continue;
+      existingUrls.add(streamUrl);
+      const category: ChannelCategory = VALID_CHANNEL_CATEGORIES.has(raw.category)
+        ? raw.category
+        : 'Bangla';
+      const kind: StreamKind = VALID_STREAM_KINDS.has(raw.kind) ? raw.kind : 'hls';
+      db.channels.push({
+        id: `ch-${crypto.randomBytes(6).toString('hex')}`,
+        number: nextNum++,
+        name,
+        category,
+        streamUrl,
+        kind,
+        quality: 'HD',
+        language: category === 'International' ? 'Multi' : 'Bangla',
+        sourceName: sanitizeText(raw.sourceName, 40) || 'Local APK',
+        isActive: true,
+        logoText: name.replace(/[^a-zA-Z0-9]/g, '').slice(0, 3).toUpperCase() || 'TV',
+        accentHex: '#F97316',
+        description: `Imported from ${sanitizeText(raw.sourceName, 40) || 'Local APK'}.`,
+        order: db.channels.length + 1,
+      });
+      added++;
+    }
+
+    saveDatabase(db);
+    res.json({ added, total: db.channels.length });
+  });
+
+  // Helper to sync live TV channels from STC Panel REST API (OXOO/OVOO v130 format discovered in STC_Phone.apk)
+  async function syncFromStcPanel(): Promise<{ added: number; fetched: number; error?: string }> {
+    const baseUrl = (process.env.STC_PANEL_API_URL || 'https://panel.stctvbd.com/rest-api')
+      .trim()
+      .replace(/\/+$/, '');
+    const apiKey = (process.env.STC_PANEL_API_KEY || '').trim();
+    if (!apiKey) {
+      return {
+        added: 0,
+        fetched: 0,
+        error: 'STC_PANEL_API_KEY is not set in server .env / Secrets.',
+      };
+    }
+    if (!isSafeHttpUrl(baseUrl)) {
+      return { added: 0, fetched: 0, error: 'Invalid STC_PANEL_API_URL.' };
+    }
+
+    const endpoints = [
+      `${baseUrl}/v130/all_tv_channel_by_category`,
+      `${baseUrl}/v100/all_tv_channel_by_category`,
+      `${baseUrl}/v130/all_tv_channel`,
+    ];
+
+    let payload: unknown = null;
+    let lastStatus = 0;
+
+    for (const ep of endpoints) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 9000);
+      try {
+        const resp = await fetch(ep, {
+          headers: {
+            'API-KEY': apiKey,
+            Accept: 'application/json',
+            'User-Agent': 'FanTa/1.0',
+          },
+          signal: controller.signal,
+        });
+        lastStatus = resp.status;
+        if (!resp.ok) continue;
+        const json = await resp.json();
+        if (json && (Array.isArray(json) || typeof json === 'object')) {
+          payload = json;
+          break;
+        }
+      } catch {
+        // Try next version path
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+    if (!payload) {
+      return {
+        added: 0,
+        fetched: 0,
+        error: `Could not fetch channels from panel.stctvbd.com (last HTTP ${lastStatus || 'timeout'}). Verify STC_PANEL_API_KEY.`,
+      };
+    }
+
+    const discovered: Array<{ name: string; streamUrl: string; category: string; kind: StreamKind }> = [];
+    const seen = new Set<string>();
+
+    const walkChannel = (node: unknown, groupTitle = '') => {
+      if (Array.isArray(node)) {
+        for (const item of node) walkChannel(item, groupTitle);
+        return;
+      }
+      if (!node || typeof node !== 'object') return;
+      const obj = node as Record<string, unknown>;
+      const nextGroup =
+        typeof obj.title === 'string' && Array.isArray(obj.channels)
+          ? obj.title
+          : typeof obj.live_tv_category === 'string'
+            ? obj.live_tv_category
+            : groupTitle;
+
+      const rawStream = obj.stream_url || obj.streamUrl || obj.url;
+      const rawName = obj.tv_name || obj.name || obj.title;
+      if (typeof rawStream === 'string' && isSafeHttpUrl(rawStream) && typeof rawName === 'string' && rawName.trim()) {
+        const url = rawStream.trim();
+        if (!seen.has(url)) {
+          seen.add(url);
+          const streamFrom = String(obj.stream_from || '').toLowerCase();
+          const kind: StreamKind =
+            streamFrom === 'embed' || streamFrom === 'youtube' || streamFrom === 'webview'
+              ? 'embed'
+              : /\.(mp4|mkv|webm)(\?|$)/i.test(url)
+                ? 'video'
+                : 'hls';
+          discovered.push({
+            name: sanitizeText(rawName, 64),
+            streamUrl: url,
+            category: guessChannelCategory(nextGroup, rawName),
+            kind,
+          });
+        }
+      }
+      if (Array.isArray(obj.channels)) walkChannel(obj.channels, nextGroup);
+      if (Array.isArray(obj.all_tv_channel)) walkChannel(obj.all_tv_channel, nextGroup);
+      if (Array.isArray(obj.featured_tv_channel)) walkChannel(obj.featured_tv_channel, nextGroup);
+    };
+
+    walkChannel(payload);
+
+    if (discovered.length === 0) {
+      return { added: 0, fetched: 0, error: 'Connected to STC Panel, but no valid stream URLs were returned.' };
+    }
+
+    const existingUrls = new Set(db.channels.map((c) => c.streamUrl));
+    let nextNum = db.channels.reduce((max, c) => Math.max(max, c.number), 0) + 1;
+    let added = 0;
+
+    for (const item of discovered) {
+      if (existingUrls.has(item.streamUrl)) continue;
+      existingUrls.add(item.streamUrl);
+      db.channels.push({
+        id: `ch-stc-${crypto.createHash('md5').update(item.streamUrl).digest('hex').slice(0, 8)}`,
+        number: nextNum++,
+        name: item.name,
+        category: VALID_CHANNEL_CATEGORIES.has(item.category as ChannelCategory)
+          ? (item.category as ChannelCategory)
+          : 'Bangla',
+        streamUrl: item.streamUrl,
+        kind: item.kind,
+        quality: 'HD',
+        language: 'Bangla',
+        sourceName: 'panel.stctvbd.com',
+        isPrimary: true,
+        isActive: true,
+        logoText: item.name.replace(/[^a-zA-Z0-9]/g, '').slice(0, 3).toUpperCase() || 'STC',
+        accentHex: '#F97316',
+        description: 'Synced directly from your STC TV BD panel API.',
+        order: db.channels.length + 1,
+      });
+      added++;
+    }
+
+    if (added > 0) saveDatabase(db);
+    return { added, fetched: discovered.length };
+  }
+
+  app.get('/api/admin/stc-panel-status', requireAdmin, (_req, res) => {
+    res.json({
+      panelUrl: process.env.STC_PANEL_API_URL || 'https://panel.stctvbd.com/rest-api',
+      keyConfigured: Boolean((process.env.STC_PANEL_API_KEY || '').trim()),
+    });
+  });
+
+  app.post('/api/admin/sync-stc-panel', requireAdmin, async (_req, res) => {
+    const result = await syncFromStcPanel();
+    if (result.error) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    res.json(result);
+  });
+
+  // Admin APK & GitHub Release config
+  app.put('/api/admin/apk-release', requireAdmin, (req, res) => {
+    const body = req.body || {};
+    const apkUrl = body.apkDownloadUrl !== undefined ? sanitizeText(body.apkDownloadUrl, 500) : db.apkRelease.apkDownloadUrl;
+    const tvApkUrl = body.tvApkDownloadUrl !== undefined ? sanitizeText(body.tvApkDownloadUrl, 500) : db.apkRelease.tvApkDownloadUrl;
+    const repoUrl = body.githubRepoUrl !== undefined ? sanitizeText(body.githubRepoUrl, 500) : db.apkRelease.githubRepoUrl;
+    const refFolderUrl =
+      body.referenceApkFolderUrl !== undefined
+        ? sanitizeText(body.referenceApkFolderUrl, 500)
+        : db.apkRelease.referenceApkFolderUrl;
+
+    if (
+      (apkUrl && !isSafeHttpUrl(apkUrl)) ||
+      (tvApkUrl && !isSafeHttpUrl(tvApkUrl)) ||
+      (repoUrl && !isSafeHttpUrl(repoUrl)) ||
+      (refFolderUrl && !isSafeHttpUrl(refFolderUrl))
+    ) {
+      res.status(400).json({ error: 'URLs must start with http:// or https://.' });
+      return;
+    }
+
+    const updated: ApkReleaseConfig = {
+      appName: sanitizeText(body.appName, 48) || db.apkRelease.appName,
+      versionName: sanitizeText(body.versionName, 24) || db.apkRelease.versionName,
+      versionCode: Number.isFinite(Number(body.versionCode)) ? Math.max(1, Math.floor(Number(body.versionCode))) : db.apkRelease.versionCode,
+      minAndroid: sanitizeText(body.minAndroid, 64) || db.apkRelease.minAndroid,
+      githubRepoUrl: repoUrl,
+      apkDownloadUrl: apkUrl,
+      tvApkDownloadUrl: tvApkUrl,
+      referenceApkFolderUrl: refFolderUrl,
+      changelog: sanitizeText(body.changelog, 1200),
+      supportsLeanbackTv: body.supportsLeanbackTv !== false,
+      updatedAt: new Date().toISOString(),
+    };
+
+    db.apkRelease = updated;
+    saveDatabase(db);
+    res.json({ apkRelease: updated });
+  });
+
+  // Admin App Settings & Full Customization (features, drag-drop sections, branding)
+  app.put('/api/admin/settings', requireAdmin, (req, res) => {
+    const body = req.body || {};
+    const m3uUrl = body.m3uAutoSyncUrl !== undefined ? sanitizeText(body.m3uAutoSyncUrl, 500) : db.settings.m3uAutoSyncUrl;
+    if (m3uUrl && !isSafeHttpUrl(m3uUrl)) {
+      res.status(400).json({ error: 'Sync URL must start with http:// or https://.' });
+      return;
+    }
+
+    let nextFeatures: FeatureFlags = {
+      ...DEFAULT_FEATURES,
+      ...(db.settings.features || {}),
+    };
+    if (body.features && typeof body.features === 'object') {
+      const incoming = body.features as Partial<Record<keyof FeatureFlags, unknown>>;
+      nextFeatures = {
+        showTvModeButton: incoming.showTvModeButton !== undefined ? Boolean(incoming.showTvModeButton) : nextFeatures.showTvModeButton,
+        showQuickSwitchRail: incoming.showQuickSwitchRail !== undefined ? Boolean(incoming.showQuickSwitchRail) : nextFeatures.showQuickSwitchRail,
+        showServerShowcase: incoming.showServerShowcase !== undefined ? Boolean(incoming.showServerShowcase) : nextFeatures.showServerShowcase,
+        showSpotlights: incoming.showSpotlights !== undefined ? Boolean(incoming.showSpotlights) : nextFeatures.showSpotlights,
+        showFtpTab: incoming.showFtpTab !== undefined ? Boolean(incoming.showFtpTab) : nextFeatures.showFtpTab,
+        showDownloadsTab: incoming.showDownloadsTab !== undefined ? Boolean(incoming.showDownloadsTab) : nextFeatures.showDownloadsTab,
+        showSearchBar: incoming.showSearchBar !== undefined ? Boolean(incoming.showSearchBar) : nextFeatures.showSearchBar,
+        showNetworkScanner: incoming.showNetworkScanner !== undefined ? Boolean(incoming.showNetworkScanner) : nextFeatures.showNetworkScanner,
+        showMiniPlayer: incoming.showMiniPlayer !== undefined ? Boolean(incoming.showMiniPlayer) : nextFeatures.showMiniPlayer,
+        showFooter: incoming.showFooter !== undefined ? Boolean(incoming.showFooter) : nextFeatures.showFooter,
+        showAnnouncement: incoming.showAnnouncement !== undefined ? Boolean(incoming.showAnnouncement) : nextFeatures.showAnnouncement,
+      };
+    }
+
+    let nextSections: HomeSectionConfig[] = Array.isArray(db.settings.homeSections)
+      ? db.settings.homeSections
+      : DEFAULT_HOME_SECTIONS.map((s) => ({ ...s }));
+    if (Array.isArray(body.homeSections)) {
+      const sanitized: HomeSectionConfig[] = [];
+      const seenIds = new Set<string>();
+      for (let i = 0; i < Math.min(body.homeSections.length, 30); i++) {
+        const raw = body.homeSections[i];
+        if (!raw || typeof raw !== 'object') continue;
+        const type: HomeSectionType = VALID_SECTION_TYPES.has(raw.type) ? raw.type : 'custom';
+        const rawId = sanitizeText(raw.id, 48).replace(/[^a-zA-Z0-9_-]/g, '');
+        const id = rawId && !seenIds.has(rawId) ? rawId : `sec-${crypto.randomBytes(4).toString('hex')}`;
+        seenIds.add(id);
+        const actionUrl = sanitizeText(raw.customActionUrl, 500);
+        sanitized.push({
+          id,
+          type,
+          title: sanitizeText(raw.title, 80) || 'Section',
+          subtitle: sanitizeText(raw.subtitle, 220) || undefined,
+          enabled: raw.enabled !== false,
+          order: i,
+          customBody: type === 'custom' ? sanitizeText(raw.customBody, 600) || undefined : undefined,
+          customActionLabel: type === 'custom' ? sanitizeText(raw.customActionLabel, 40) || undefined : undefined,
+          customActionUrl: type === 'custom' && actionUrl && isSafeHttpUrl(actionUrl) ? actionUrl : undefined,
+          customAccentHex: type === 'custom' ? sanitizeHexColor(raw.customAccentHex, '#F97316') : undefined,
+        });
+      }
+      if (sanitized.length > 0) nextSections = sanitized;
+    }
+
+    const updated: AppSettings = {
+      primaryPortalName: sanitizeText(body.primaryPortalName, 64) || db.settings.primaryPortalName,
+      autoSortReachable: body.autoSortReachable !== undefined ? Boolean(body.autoSortReachable) : db.settings.autoSortReachable,
+      autoCheckOnLaunch: body.autoCheckOnLaunch !== undefined ? Boolean(body.autoCheckOnLaunch) : db.settings.autoCheckOnLaunch,
+      defaultPlayerZoom: ['fit', 'cover', 'zoom125', 'zoom150'].includes(body.defaultPlayerZoom)
+        ? body.defaultPlayerZoom
+        : db.settings.defaultPlayerZoom,
+      m3uAutoSyncUrl: m3uUrl,
+      appTagline:
+        body.appTagline !== undefined ? sanitizeText(body.appTagline, 220) : db.settings.appTagline,
+      announcementText:
+        body.announcementText !== undefined
+          ? sanitizeText(body.announcementText, 220)
+          : db.settings.announcementText,
+      accentColor:
+        body.accentColor !== undefined
+          ? sanitizeHexColor(body.accentColor, db.settings.accentColor || '#F97316')
+          : db.settings.accentColor || '#F97316',
+      features: nextFeatures,
+      homeSections: nextSections,
+    };
+    db.settings = updated;
+    saveDatabase(db);
+    res.json({ settings: updated });
+  });
+
+  // Reset seed database
+  app.post('/api/admin/reset-seed', requireAdmin, (_req, res) => {
+    const keepAuth = db.adminAuth;
+    db = JSON.parse(JSON.stringify(INITIAL_DATABASE));
+    db.adminAuth = keepAuth;
+    saveDatabase(db);
+    res.json(stripSecrets(db));
+  });
+
+  // Mount Vite middleware in dev, static dist in production
+  const isProd = process.env.NODE_ENV === 'production';
+  if (!isProd) {
+    const vite = await createViteServer({
+      server: {
+        middlewareMode: true,
+        hmr: false,
+        ws: false,
+        watch: process.env.DISABLE_HMR === 'true' ? null : {},
+      },
+      appType: 'spa',
+    });
+    // Vite 8's /@vite/client still attempts a WebSocket connection on port 24678
+    // even when hmr: false and ws: false. Swap its WebSocket transport calls for
+    // no-ops while letting transport.connect resolve so plugins like
+    // vite-plugin-pwa never throw "WebSocket closed without opened." or
+    // "SendBeforeConnectError: send was called before connect".
+    app.get('/@vite/client', async (req, res, next) => {
+      try {
+        const result = await vite.transformRequest(req.originalUrl || '/@vite/client');
+        if (!result?.code) {
+          next();
+          return;
+        }
+        const patched = result.code
+          .replace(
+            'let wsTransport = createWebSocketModuleRunnerTransport({',
+            'let wsTransport = { async connect() {}, async disconnect() {}, send() {} }; void ({',
+          )
+          .replaceAll(
+            'await wsTransport.connect(handlers);',
+            'return;',
+          )
+          .replaceAll(
+            'await wsTransport.disconnect();',
+            'return;',
+          )
+          .replaceAll(
+            'wsTransport.send(data);',
+            'return;',
+          );
+        res
+          .status(200)
+          .set('Content-Type', 'application/javascript; charset=utf-8')
+          .set('Cache-Control', 'no-store')
+          .send(patched);
+      } catch {
+        next();
+      }
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(process.cwd(), 'dist');
+    app.use(express.static(distDir));
+    app.use((_req, res) => {
+      res.sendFile(path.resolve(distDir, 'index.html'));
+    });
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`FanTa server running on http://localhost:${PORT}`);
+    setTimeout(() => {
+      void refreshLiveCatalog(true);
+    }, 2500);
+    if ((process.env.STC_PANEL_API_KEY || '').trim()) {
+      setTimeout(() => {
+        void syncFromStcPanel();
+      }, 4000);
+    }
+  });
+
+  // Optional automatic periodic public M3U & STC Panel refresh (every 6 hours)
+  const AUTO_SYNC_INTERVAL_MS = 6 * 60 * 60 * 1000;
+  setInterval(async () => {
+    if ((process.env.STC_PANEL_API_KEY || '').trim()) {
+      void syncFromStcPanel();
+    }
+    const syncUrl = db.settings.m3uAutoSyncUrl?.trim();
+    if (!syncUrl || !isSafeHttpUrl(syncUrl)) return;
+    try {
+      const parsed = new URL(syncUrl);
+      if (isPrivateOrLocalHostname(parsed.hostname)) return;
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 10000);
+      try {
+        const resp = await fetch(parsed.toString(), { signal: controller.signal });
+        if (!resp.ok) return;
+        const text = (await resp.text()).slice(0, 600_000);
+        const imported = parseM3uPlaylist(text, 'Auto Sync');
+        const existingUrls = new Set(db.channels.map((c) => c.streamUrl));
+        let nextNum = db.channels.reduce((max, c) => Math.max(max, c.number), 0) + 1;
+        let added = 0;
+        for (const item of imported) {
+          if (existingUrls.has(item.streamUrl)) continue;
+          existingUrls.add(item.streamUrl);
+          db.channels.push({
+            ...item,
+            id: `ch-${crypto.randomBytes(6).toString('hex')}`,
+            number: nextNum++,
+            order: db.channels.length + 1,
+          });
+          added++;
+        }
+        if (added > 0) saveDatabase(db);
+      } finally {
+        clearTimeout(timer);
+      }
+    } catch {
+      // Quietly retry on next cycle
+    }
+  }, AUTO_SYNC_INTERVAL_MS);
+}
+
+startServer().catch((err) => {
+  console.error('Failed to start FanTa server:', err);
+  process.exit(1);
+});

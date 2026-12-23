@@ -1,0 +1,6 @@
+{
+  "name": "FanTa",
+  "description": "Smart Bangladesh BDIX Live TV, FTP movie & entertainment portal for Android, Smart TV, and web with real-time network reachability sorting and admin panel.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

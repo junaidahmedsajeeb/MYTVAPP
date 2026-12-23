@@ -1,0 +1,536 @@
+import { ExternalLink, Heart, Play, RefreshCw, Search } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { DEFAULT_FEATURES, DEFAULT_HOME_SECTIONS } from '../data/seedData.ts';
+import type {
+  AppSettings,
+  BdixSite,
+  ChannelCategory,
+  HomeSectionConfig,
+  PlayerMode,
+  ReachabilityResult,
+  TVChannel,
+} from '../types.ts';
+import { FanTaLogo } from './FanTaLogo.tsx';
+import { FanTaPlayer } from './FanTaPlayer.tsx';
+import { ServerContentShowcase } from './ServerContentShowcase.tsx';
+
+interface LiveTvViewProps {
+  channels: TVChannel[];
+  sites: BdixSite[];
+  activeChannel: TVChannel | null;
+  playerMode: PlayerMode;
+  onSelectChannel: (channel: TVChannel) => void;
+  onOpenPortalModal: (site: BdixSite) => void;
+  onPlayerModeChange: (mode: PlayerMode) => void;
+  onPrevChannel: () => void;
+  onNextChannel: () => void;
+  favorites: Set<string>;
+  onToggleFavorite: (id: string) => void;
+  reachability: Record<string, ReachabilityResult>;
+  isScanning: boolean;
+  onScanNow: () => void;
+  autoSortReachable: boolean;
+  onToggleAutoSort: () => void;
+  defaultZoom: 'fit' | 'cover' | 'zoom125' | 'zoom150';
+  onStreamErrorReport: (url: string) => void;
+  settings: AppSettings;
+}
+
+function isSafeExternalUrl(raw?: string): boolean {
+  if (!raw) return false;
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+const CATEGORIES: ('All' | 'Working' | ChannelCategory)[] = [
+  'All',
+  'Working',
+  'Bangla',
+  'News',
+  'Sports',
+  'Movies',
+  'Entertainment',
+  'International',
+];
+
+const SPOTLIGHT_CARDS: {
+  title: string;
+  subtitle: string;
+  category: ChannelCategory;
+  image: string;
+}[] = [
+  {
+    title: 'Live News Desks',
+    subtitle: 'Somoy, Jamuna, Independent, Ekattor & global feeds',
+    category: 'News',
+    image: '/src/assets/images/fanta_news_card_1798019303648.jpg',
+  },
+  {
+    title: 'Matchday & Sports',
+    subtitle: 'BDIX sports portals ready for cricket & football nights',
+    category: 'Sports',
+    image: '/src/assets/images/fanta_sports_card_1798019304870.jpg',
+  },
+  {
+    title: 'Cinema & Streams',
+    subtitle: 'HD movie channels, direct MP4 playback & downloads',
+    category: 'Movies',
+    image: '/src/assets/images/fanta_movies_card_1798019303800.jpg',
+  },
+];
+
+function statusCopy(result?: ReachabilityResult): { label: string; colorClass: string } {
+  if (!result || result.status === 'unknown') {
+    return { label: 'Ready', colorClass: 'text-slate-400' };
+  }
+  if (result.status === 'checking') {
+    return { label: 'Checking', colorClass: 'text-slate-400' };
+  }
+  if (result.status === 'working') {
+    return {
+      label: result.latencyMs ? `Working · ${result.latencyMs} ms` : 'Working',
+      colorClass: 'text-emerald-400',
+    };
+  }
+  if (result.status === 'slow') {
+    return {
+      label: result.latencyMs ? `Slow · ${result.latencyMs} ms` : 'Slow',
+      colorClass: 'text-amber-400',
+    };
+  }
+  return { label: 'Offline on ISP', colorClass: 'text-rose-400' };
+}
+
+export const LiveTvView: React.FC<LiveTvViewProps> = ({
+  channels,
+  sites,
+  activeChannel,
+  playerMode,
+  onSelectChannel,
+  onOpenPortalModal,
+  onPlayerModeChange,
+  onPrevChannel,
+  onNextChannel,
+  favorites,
+  onToggleFavorite,
+  reachability,
+  isScanning,
+  onScanNow,
+  autoSortReachable,
+  onToggleAutoSort,
+  defaultZoom,
+  onStreamErrorReport,
+  settings,
+}) => {
+  const features = { ...DEFAULT_FEATURES, ...(settings.features || {}) };
+  const orderedSections = useMemo(() => {
+    const list =
+      settings.homeSections && settings.homeSections.length > 0
+        ? settings.homeSections
+        : DEFAULT_HOME_SECTIONS;
+    return [...list].sort((a, b) => a.order - b.order);
+  }, [settings.homeSections]);
+  const [selectedCategory, setSelectedCategory] = useState<'All' | 'Working' | ChannelCategory>('All');
+  const [searchQuery, setSearchQuery] = useState('');
+
+  const filteredChannels = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return channels.filter((ch) => {
+      if (!ch.isActive) return false;
+      if (selectedCategory === 'Working') {
+        const st = reachability[ch.streamUrl]?.status;
+        if (st !== 'working' && st !== 'slow') return false;
+      } else if (selectedCategory !== 'All' && ch.category !== selectedCategory) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        ch.name.toLowerCase().includes(q) ||
+        ch.category.toLowerCase().includes(q) ||
+        ch.sourceName.toLowerCase().includes(q) ||
+        String(ch.number).includes(q)
+      );
+    });
+  }, [channels, selectedCategory, searchQuery, reachability]);
+
+  const workingCount = useMemo(
+    () =>
+      channels.filter((c) => {
+        const st = reachability[c.streamUrl]?.status;
+        return c.isActive && (st === 'working' || st === 'slow');
+      }).length,
+    [channels, reachability]
+  );
+
+  const renderSection = (section: HomeSectionConfig) => {
+    if (!section.enabled) return null;
+
+    switch (section.type) {
+      case 'hero':
+        return (
+          <section key={section.id} className="text-center max-w-2xl mx-auto pt-2 sm:pt-4 space-y-3">
+            <div className="flex justify-center">
+              <FanTaLogo size="lg" />
+            </div>
+            <p className="text-sm sm:text-base text-slate-300 leading-relaxed [text-wrap:balance]">
+              {settings.appTagline ||
+                section.subtitle ||
+                'Live Bangladesh TV, movies & reachable BDIX entertainment — tuned smoothly for Android, Smart TV, and desktop.'}
+            </p>
+          </section>
+        );
+
+      case 'player':
+        return (
+          <section key={section.id} className="max-w-5xl mx-auto space-y-5">
+            <div
+              key={activeChannel?.id || 'hero-empty'}
+              className="fanta-channel-swap rounded-2xl shadow-[0_28px_80px_-24px_rgba(249,115,22,0.18)]"
+            >
+              {activeChannel && playerMode === 'inline' ? (
+                <FanTaPlayer
+                  channel={activeChannel}
+                  reachability={reachability[activeChannel.streamUrl]}
+                  mode={playerMode}
+                  onModeChange={onPlayerModeChange}
+                  onPrevChannel={onPrevChannel}
+                  onNextChannel={onNextChannel}
+                  isFavorite={favorites.has(activeChannel.id)}
+                  onToggleFavorite={onToggleFavorite}
+                  defaultZoom={defaultZoom}
+                  onStreamErrorReport={onStreamErrorReport}
+                />
+              ) : (
+                <div className="relative aspect-video w-full rounded-2xl overflow-hidden bg-[#11151B] border border-white/10">
+                  <img
+                    src="/src/assets/images/fanta_hero_broadcast_1798019305831.jpg"
+                    alt="FanTa broadcast theater"
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full object-cover opacity-55"
+                  />
+                  <div className="absolute inset-0 bg-gradient-to-t from-[#080A0F] via-[#080A0F]/45 to-transparent flex flex-col items-center justify-center text-center p-6 sm:p-10">
+                    <h1 className="font-display text-2xl sm:text-4xl font-semibold text-white max-w-xl [text-wrap:balance]">
+                      Every reachable channel, ready on any screen.
+                    </h1>
+                    <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
+                      <button
+                        onClick={() => {
+                          const target = activeChannel || channels[0];
+                          if (target) {
+                            onSelectChannel(target);
+                            onPlayerModeChange('inline');
+                          }
+                        }}
+                        className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-[#F97316] hover:bg-[#EA580C] text-sm font-medium text-white transition-colors"
+                      >
+                        <Play className="w-4 h-4 fill-current" />
+                        Resume Playback
+                      </button>
+                      {features.showNetworkScanner && (
+                        <button
+                          onClick={onScanNow}
+                          disabled={isScanning}
+                          className="inline-flex items-center gap-2 px-5 py-3 rounded-xl bg-white/10 hover:bg-white/15 text-sm font-medium text-white transition-colors disabled:opacity-60"
+                        >
+                          <RefreshCw className={`w-4 h-4 ${isScanning ? 'animate-spin' : ''}`} />
+                          {isScanning ? 'Scanning Network...' : 'Scan Working Channels'}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          </section>
+        );
+
+      case 'quickSwitch':
+        if (!features.showQuickSwitchRail) return null;
+        return (
+          <section key={section.id} className="max-w-5xl mx-auto space-y-3">
+            <div className="flex items-center justify-between gap-3 px-1">
+              <p className="text-xs text-slate-400 tabular-nums">
+                {section.title || 'Quick Switch'} · {workingCount > 0 ? `${workingCount} reachable · ` : ''}
+                {channels.filter((c) => c.isActive).length} channels
+              </p>
+              {features.showNetworkScanner && (
+                <button
+                  onClick={onScanNow}
+                  disabled={isScanning}
+                  className="inline-flex items-center gap-1.5 text-xs font-medium text-[#F97316] hover:text-[#FDBA74] disabled:opacity-60 whitespace-nowrap"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isScanning ? 'animate-spin' : ''}`} />
+                  {isScanning ? 'Updating...' : 'Refresh Working'}
+                </button>
+              )}
+            </div>
+            <div className="flex items-center gap-3 overflow-x-auto no-scrollbar pb-2 snap-x">
+              {channels
+                .filter((c) => c.isActive)
+                .slice(0, 14)
+                .map((ch) => {
+                  const isSelected = activeChannel?.id === ch.id;
+                  const st = statusCopy(reachability[ch.streamUrl]);
+                  return (
+                    <button
+                      key={ch.id}
+                      onClick={() => onSelectChannel(ch)}
+                      className={`snap-start fanta-card-lift shrink-0 w-[196px] text-left rounded-xl p-3 border flex items-center gap-3 ${
+                        isSelected
+                          ? 'bg-[#1A1F2B] border-[#F97316]/70'
+                          : 'bg-[#11151D] border-white/8 hover:border-white/20'
+                      }`}
+                    >
+                      <div
+                        className="w-10 h-10 rounded-lg flex items-center justify-center font-display text-xs font-bold text-white shrink-0 border border-white/10"
+                        style={{ backgroundColor: `${ch.accentHex || '#F97316'}36` }}
+                      >
+                        {ch.logoText || ch.name.slice(0, 2).toUpperCase()}
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <p
+                          className={`text-xs font-semibold truncate ${
+                            isSelected ? 'text-[#FDBA74]' : 'text-white'
+                          }`}
+                        >
+                          {ch.name}
+                        </p>
+                        <p className={`text-[11px] truncate tabular-nums ${st.colorClass}`}>
+                          CH {String(ch.number).padStart(2, '0')} · {st.label}
+                        </p>
+                      </div>
+                    </button>
+                  );
+                })}
+            </div>
+          </section>
+        );
+
+      case 'serverShowcase':
+        if (!features.showServerShowcase) return null;
+        return (
+          <ServerContentShowcase
+            key={section.id}
+            sites={sites}
+            reachability={reachability}
+            onOpenPortalModal={onOpenPortalModal}
+          />
+        );
+
+      case 'channelGrid':
+        return (
+          <section key={section.id} className="space-y-6">
+            <div className="flex flex-col items-center gap-4">
+              <h2 className="font-display text-2xl font-semibold text-white text-center">
+                {section.title || 'All Channels'}
+              </h2>
+              <div className="flex flex-wrap items-center justify-center gap-1.5">
+                {CATEGORIES.map((cat) => (
+                  <button
+                    key={cat}
+                    onClick={() => setSelectedCategory(cat)}
+                    className={`px-4 py-2 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 min-h-[38px] ${
+                      selectedCategory === cat
+                        ? 'bg-[#F97316] text-white shadow-[0_8px_22px_-8px_rgba(249,115,22,0.7)]'
+                        : 'bg-[#131822] text-slate-300 hover:text-white hover:bg-[#1C2332]'
+                    }`}
+                  >
+                    {cat}
+                  </button>
+                ))}
+              </div>
+
+              {features.showSearchBar && (
+                <div className="w-full max-w-xl flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+                  <div className="relative flex-1">
+                    <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder="Search channel, category, or number..."
+                      className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-[#131822] border border-white/10 text-xs sm:text-sm text-white placeholder:text-slate-500 focus:border-[#F97316] focus:outline-none"
+                    />
+                  </div>
+                  <button
+                    onClick={onToggleAutoSort}
+                    className={`px-4 py-2.5 rounded-xl text-xs font-medium border transition-colors whitespace-nowrap shrink-0 min-h-[40px] ${
+                      autoSortReachable
+                        ? 'border-[#F97316]/50 bg-[#F97316]/12 text-[#FDBA74]'
+                        : 'border-white/10 bg-[#131822] text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    Working First: {autoSortReachable ? 'On' : 'Off'}
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {filteredChannels.length === 0 ? (
+              <div className="max-w-lg mx-auto rounded-2xl bg-[#11151D] border border-white/8 p-10 text-center space-y-3">
+                <p className="font-display text-lg font-medium text-white">
+                  No channels match your filter
+                </p>
+                <p className="text-sm text-slate-400">
+                  Try clearing your search or switch to All channels.
+                </p>
+                <button
+                  onClick={() => {
+                    setSelectedCategory('All');
+                    setSearchQuery('');
+                  }}
+                  className="px-4 py-2 rounded-lg bg-[#F97316] text-xs font-medium text-white hover:bg-[#EA580C] transition-colors"
+                >
+                  Show All Channels
+                </button>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+                {filteredChannels.map((ch) => {
+                  const isSelected = activeChannel?.id === ch.id;
+                  const st = statusCopy(reachability[ch.streamUrl]);
+                  const fav = favorites.has(ch.id);
+
+                  return (
+                    <div
+                      key={ch.id}
+                      className={`fanta-card-lift rounded-2xl border flex flex-col justify-between p-4 ${
+                        isSelected
+                          ? 'bg-[#181D28] border-[#F97316]/65'
+                          : 'bg-[#11151D] border-white/8 hover:border-white/22 hover:bg-[#151B25]'
+                      }`}
+                    >
+                      <button
+                        onClick={() => onSelectChannel(ch)}
+                        className="w-full text-left flex items-start gap-3.5"
+                      >
+                        <div
+                          className="w-12 h-12 rounded-xl flex items-center justify-center font-display text-sm font-bold text-white shrink-0 border border-white/12"
+                          style={{ backgroundColor: `${ch.accentHex || '#F97316'}36` }}
+                        >
+                          {ch.logoText || ch.name.slice(0, 2).toUpperCase()}
+                        </div>
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-mono text-[11px] text-slate-400 tabular-nums">
+                              CH {String(ch.number).padStart(2, '0')}
+                            </span>
+                            <span className={`text-[11px] font-medium tabular-nums ${st.colorClass}`}>
+                              {st.label}
+                            </span>
+                          </div>
+                          <h3 className="font-display text-base font-semibold text-white truncate">
+                            {ch.name}
+                          </h3>
+                          <p className="text-xs text-slate-400 truncate">
+                            {ch.category} · {ch.quality} · {ch.sourceName}
+                          </p>
+                        </div>
+                      </button>
+
+                      <div className="mt-4 pt-3 border-t border-white/6 flex items-center justify-between">
+                        <button
+                          onClick={() => onSelectChannel(ch)}
+                          className="inline-flex items-center gap-1.5 text-xs font-medium text-[#F97316] hover:text-[#FDBA74] transition-colors"
+                        >
+                          <Play className="w-3.5 h-3.5 fill-current" />
+                          {ch.kind === 'embed' ? 'Open Inside' : 'Watch Live'}
+                        </button>
+                        <button
+                          onClick={() => onToggleFavorite(ch.id)}
+                          aria-label={fav ? 'Remove favorite' : 'Save favorite'}
+                          className={`p-1.5 rounded-lg transition-colors ${
+                            fav ? 'text-[#F97316]' : 'text-slate-500 hover:text-slate-200'
+                          }`}
+                        >
+                          <Heart className={`w-4 h-4 ${fav ? 'fill-current' : ''}`} />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        );
+
+      case 'spotlights':
+        if (!features.showSpotlights) return null;
+        return (
+          <section key={section.id} className="space-y-5 pt-2">
+            <h2 className="font-display text-2xl font-semibold text-white text-center">
+              {section.title || 'Explore Entertainment'}
+            </h2>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+              {SPOTLIGHT_CARDS.map((card) => (
+                <button
+                  key={card.category}
+                  onClick={() => {
+                    setSelectedCategory(card.category);
+                    window.scrollTo({ top: 520, behavior: 'smooth' });
+                  }}
+                  className="group fanta-card-lift relative aspect-[16/9] rounded-2xl overflow-hidden text-left border border-white/10"
+                >
+                  <img
+                    src={card.image}
+                    alt={card.title}
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
+                  />
+                  <div className="absolute inset-0 bg-gradient-to-t from-black/88 via-black/42 to-transparent flex flex-col justify-end p-5">
+                    <h3 className="font-display text-lg font-semibold text-white">{card.title}</h3>
+                    <p className="mt-0.5 text-xs text-slate-300">{card.subtitle}</p>
+                  </div>
+                </button>
+              ))}
+            </div>
+          </section>
+        );
+
+      case 'custom':
+        return (
+          <section
+            key={section.id}
+            className="max-w-5xl mx-auto rounded-2xl border border-white/10 bg-[#11151D] p-6 sm:p-8 flex flex-wrap items-center justify-between gap-5"
+            style={{
+              borderLeftWidth: '4px',
+              borderLeftColor: section.customAccentHex || '#F97316',
+            }}
+          >
+            <div className="space-y-1.5 max-w-2xl">
+              <h2 className="font-display text-xl sm:text-2xl font-semibold text-white">
+                {section.title}
+              </h2>
+              {section.subtitle && (
+                <p className="text-xs font-medium text-slate-300">{section.subtitle}</p>
+              )}
+              {section.customBody && (
+                <p className="text-sm text-slate-400 leading-relaxed">{section.customBody}</p>
+              )}
+            </div>
+            {section.customActionLabel && isSafeExternalUrl(section.customActionUrl) && (
+              <a
+                href={section.customActionUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-xs font-medium text-white transition-opacity hover:opacity-90 shrink-0"
+                style={{ backgroundColor: section.customAccentHex || '#F97316' }}
+              >
+                {section.customActionLabel}
+                <ExternalLink className="w-3.5 h-3.5" />
+              </a>
+            )}
+          </section>
+        );
+
+      default:
+        return null;
+    }
+  };
+
+  return <div className="space-y-12">{orderedSections.map(renderSection)}</div>;
+};
