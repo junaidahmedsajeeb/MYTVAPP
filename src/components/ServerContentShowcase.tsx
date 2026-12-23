@@ -53,33 +53,56 @@ interface PosterCardProps {
   onBroken?: (id: string) => void;
 }
 
+function cleanDisplayTitle(raw: string): string {
+  return (
+    raw
+      .replace(/&amp;/gi, '&')
+      .replace(/\b\d[\d,.]*[KM]?\s*views?\b/gi, '')
+      .replace(/\bdownload\b/gi, '')
+      .replace(/\s{2,}/g, ' ')
+      .trim() || raw
+  );
+}
+
 const PosterCard: React.FC<PosterCardProps> = ({ item, idx, onSelect, onBroken }) => {
   const [imgFailed, setImgFailed] = useState(false);
+  const [imgLoaded, setImgLoaded] = useState(false);
 
   if (!isValidPosterSrc(item.posterUrl) || imgFailed) {
     return null;
   }
 
-  const rightMeta = item.views || item.serverName.replace('DiscoveryFTP', 'DFlix');
+  const displayTitle = cleanDisplayTitle(item.title);
+  const viewsFromTitle = item.title.match(/\b(\d[\d,.]*[KM]?\s*views?)\b/i)?.[1];
+  const rightMeta = item.views || viewsFromTitle || item.serverName.replace('DiscoveryFTP', 'DFlix');
 
   return (
     <button
       type="button"
-      onClick={() => onSelect(item)}
+      onClick={() => onSelect({ ...item, title: displayTitle })}
       style={{ animationDelay: `${Math.min(idx * 30, 220)}ms` }}
-      className="fanta-stagger-card fanta-card-lift group relative aspect-[2/3] w-full rounded-xl overflow-hidden text-left border border-white/10 hover:border-[var(--fanta-accent,#F97316)]/75 bg-[#0B0E14]"
+      className="fanta-stagger-card fanta-card-lift group relative aspect-[2/3] w-full rounded-xl overflow-hidden text-left border border-white/10 hover:border-[var(--fanta-accent,#F97316)]/75 bg-[#121721]"
     >
+      {/* Smooth loading shimmer until cached/real poster finishes loading */}
+      {!imgLoaded && (
+        <div className="absolute inset-0 bg-gradient-to-br from-[#1A202C] via-[#131823] to-[#0D111A] animate-pulse" />
+      )}
+
       {/* Real Original 2:3 Movie Poster Thumbnail */}
       <img
         src={item.posterUrl}
-        alt={item.title}
-        loading="lazy"
+        alt={displayTitle}
+        loading={idx < 8 ? 'eager' : 'lazy'}
+        decoding="async"
         referrerPolicy="no-referrer"
+        onLoad={() => setImgLoaded(true)}
         onError={() => {
           setImgFailed(true);
           onBroken?.(item.id);
         }}
-        className="w-full h-full object-cover transition-transform duration-500 ease-out group-hover:scale-106"
+        className={`w-full h-full object-cover transition-all duration-500 ease-out group-hover:scale-106 ${
+          imgLoaded ? 'opacity-100' : 'opacity-0'
+        }`}
       />
 
       {/* Smooth Dark Bottom Gradient (DiscoveryFTP / MovieHaat Look) */}
@@ -117,7 +140,7 @@ const PosterCard: React.FC<PosterCardProps> = ({ item, idx, onSelect, onBroken }
       {/* Bottom Title + Year (left) / Size or Views (right) */}
       <div className="absolute inset-x-0 bottom-0 p-2.5 sm:p-3 space-y-1.5">
         <h4 className="font-display text-[13px] sm:text-sm font-semibold text-white leading-snug line-clamp-2 drop-shadow">
-          {item.title}
+          {displayTitle}
         </h4>
         <div className="pt-1 border-t border-white/12 flex items-center justify-between gap-2 text-[11px] font-medium tabular-nums">
           <span className="text-lime-400">{item.year || '2026'}</span>

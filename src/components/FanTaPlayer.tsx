@@ -80,6 +80,7 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
   const [isBuffering, setIsBuffering] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [usedBackup, setUsedBackup] = useState(false);
+  const [usedProxy, setUsedProxy] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
   const [volume, setVolume] = useState(1);
   const [currentTime, setCurrentTime] = useState(0);
@@ -99,10 +100,22 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
 
   const isEmbed = channel?.kind === 'embed';
   const safeActiveUrl = isSafeHttpUrl(activeUrl) ? activeUrl : '';
+  const isCrossOriginFlussonic = Boolean(
+    channel?.id?.startsWith('ch-stc-') &&
+      safeActiveUrl &&
+      typeof window !== 'undefined' &&
+      !safeActiveUrl.startsWith(window.location.origin)
+  );
+  const effectivePlayUrl =
+    !isEmbed && safeActiveUrl && (usedProxy || isCrossOriginFlussonic)
+      ? `/api/tv/proxy?url=${encodeURIComponent(safeActiveUrl)}`
+      : safeActiveUrl;
   const isMixedContentBlocked =
     typeof window !== 'undefined' &&
     window.location.protocol === 'https:' &&
-    safeActiveUrl.startsWith('http://');
+    safeActiveUrl.startsWith('http://') &&
+    !usedProxy &&
+    !isCrossOriginFlussonic;
 
   const showControlsTemporarily = useCallback(() => {
     setControlsVisible(true);
@@ -125,6 +138,7 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
   useEffect(() => {
     setErrorMsg(null);
     setUsedBackup(false);
+    setUsedProxy(false);
     setCurrentTime(0);
     setDuration(0);
     setIsLive(false);
@@ -148,8 +162,14 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
     setIsBuffering(true);
 
     const handleFatalFailure = (reason: string) => {
+      if (!usedProxy && !isCrossOriginFlussonic) {
+        setUsedProxy(true);
+        showFeedback('Trying proxy stream...');
+        return;
+      }
       if (!usedBackup && channel.backupUrl && isSafeHttpUrl(channel.backupUrl)) {
         setUsedBackup(true);
+        setUsedProxy(false);
         showFeedback('Switched to backup stream');
         return;
       }
@@ -159,7 +179,9 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
       onStreamErrorReport?.(safeActiveUrl);
     };
 
-    const looksLikeHls = channel.kind === 'hls' || safeActiveUrl.toLowerCase().includes('.m3u8');
+    const lowerRaw = safeActiveUrl.toLowerCase();
+    const isRawMpegTs = lowerRaw.includes('/mpegts') || lowerRaw.endsWith('.ts');
+    const looksLikeHls = lowerRaw.includes('.m3u8') || (channel.kind === 'hls' && !isRawMpegTs);
 
     if (looksLikeHls && Hls.isSupported()) {
       const hls = new Hls({
@@ -167,10 +189,10 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
         lowLatencyMode: true,
         backBufferLength: 60,
         maxBufferLength: 24,
-        manifestLoadingTimeOut: 9000,
+        manifestLoadingTimeOut: 10000,
       });
       hlsRef.current = hls;
-      hls.loadSource(safeActiveUrl);
+      hls.loadSource(effectivePlayUrl);
       hls.attachMedia(video);
 
       hls.on(Hls.Events.MANIFEST_PARSED, () => {
@@ -189,7 +211,7 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
           switch (data.type) {
             case Hls.ErrorTypes.NETWORK_ERROR:
               handleFatalFailure(
-                'Stream could not connect from your current network. If this is a BDIX channel, make sure your ISP supports BDIX peering or try the backup link.'
+                'Stream could not connect from your current network. Check that the Flussonic TV server is reachable from this Ubuntu host.'
               );
               break;
             case Hls.ErrorTypes.MEDIA_ERROR:
@@ -203,7 +225,7 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
         }
       });
     } else if (looksLikeHls && video.canPlayType('application/vnd.apple.mpegurl')) {
-      video.src = safeActiveUrl;
+      video.src = effectivePlayUrl;
       video
         .play()
         .then(() => {
@@ -212,7 +234,7 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
         })
         .catch(() => setIsBuffering(false));
     } else {
-      video.src = safeActiveUrl;
+      video.src = effectivePlayUrl;
       video
         .play()
         .then(() => {
@@ -228,7 +250,20 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
         hlsRef.current = null;
       }
     };
-  }, [channel?.id, channel?.kind, channel?.backupUrl, isEmbed, mode, safeActiveUrl, usedBackup, onStreamErrorReport, showFeedback]);
+  }, [
+    channel?.id,
+    channel?.kind,
+    channel?.backupUrl,
+    isEmbed,
+    mode,
+    safeActiveUrl,
+    effectivePlayUrl,
+    usedBackup,
+    usedProxy,
+    isCrossOriginFlussonic,
+    onStreamErrorReport,
+    showFeedback,
+  ]);
 
   // Configure Media Session API for background playback & lockscreen controls on Android/iOS/Desktop
   useEffect(() => {

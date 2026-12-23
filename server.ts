@@ -4,6 +4,7 @@ import express from 'express';
 import fs from 'fs';
 import net from 'net';
 import path from 'path';
+import { Readable } from 'stream';
 import type { Request, Response, NextFunction } from 'express';
 import { createServer as createViteServer } from 'vite';
 import {
@@ -601,7 +602,16 @@ async function startServer() {
     return rawUrl;
   };
 
-  // Safe image proxy strictly for allowlisted BDIX/registered site poster URLs
+  // Safe image proxy strictly for allowlisted BDIX/registered site poster URLs,
+  // with disk cache + 12s timeout so large posters load instantaneously after first fetch.
+  const POSTER_CACHE_DIR = path.resolve(DATA_DIR, 'poster-cache');
+  const posterInFlight = new Map<string, Promise<{ buf: Buffer; ctype: string } | { status: number }>>();
+  const ensurePosterCacheDir = () => {
+    if (!fs.existsSync(POSTER_CACHE_DIR)) {
+      fs.mkdirSync(POSTER_CACHE_DIR, { recursive: true });
+    }
+  };
+
   app.get('/api/catalog/poster', async (req, res) => {
     const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
     if (!rawUrl || !isSafeHttpUrl(rawUrl)) {
@@ -624,37 +634,210 @@ async function startServer() {
       res.status(403).end();
       return;
     }
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 5000);
+
+    const hash = crypto.createHash('sha256').update(parsed.toString()).digest('hex');
+    const dataPath = path.resolve(POSTER_CACHE_DIR, `${hash}.bin`);
+    const metaPath = path.resolve(POSTER_CACHE_DIR, `${hash}.type`);
+
     try {
-      const resp = await fetch(parsed.toString(), {
+      ensurePosterCacheDir();
+      if (fs.existsSync(dataPath) && fs.existsSync(metaPath)) {
+        const stat = fs.statSync(dataPath);
+        if (stat.size > 0 && Date.now() - stat.mtimeMs < 7 * 24 * 60 * 60 * 1000) {
+          const cachedType = fs.readFileSync(metaPath, 'utf8').trim() || 'image/jpeg';
+          res.setHeader('Content-Type', cachedType);
+          res.setHeader('Cache-Control', 'public, max-age=604800, immutable');
+          res.sendFile(dataPath);
+          return;
+        }
+      }
+    } catch {
+      // Proceed to live fetch
+    }
+
+    let job = posterInFlight.get(hash);
+    if (!job) {
+      job = (async () => {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 12000);
+        try {
+          const resp = await fetch(parsed.toString(), {
+            signal: controller.signal,
+            headers: {
+              'User-Agent': 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 FanTaMediaBot/1.0',
+              Referer: `${parsed.origin}/`,
+            },
+          });
+          if (!resp.ok) return { status: 404 };
+          const ctype = (resp.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+          if (!ctype.startsWith('image/')) return { status: 415 };
+          const buf = Buffer.from(await resp.arrayBuffer());
+          if (buf.length === 0 || buf.length > 8 * 1024 * 1024) return { status: 413 };
+          try {
+            ensurePosterCacheDir();
+            fs.writeFileSync(dataPath, buf);
+            fs.writeFileSync(metaPath, ctype, 'utf8');
+          } catch {
+            // ignore cache write error
+          }
+          return { buf, ctype };
+        } catch {
+          return { status: 502 };
+        } finally {
+          clearTimeout(timer);
+          posterInFlight.delete(hash);
+        }
+      })();
+      posterInFlight.set(hash, job);
+    }
+
+    const result = await job;
+    if ('status' in result) {
+      res.status(result.status).end();
+      return;
+    }
+    res.setHeader('Content-Type', result.ctype);
+    res.setHeader('Cache-Control', 'public, max-age=604800, immutable');
+    res.send(result.buf);
+  });
+
+  // Allowlist helper for live TV HLS proxy (prevents SSRF while fixing Flussonic CORS)
+  const isAllowedStreamHost = (hostname: string): boolean => {
+    const h = hostname.toLowerCase().replace(/^www\./, '');
+    const envFlussonic = (process.env.FLUSSONIC_BASE_URL || '').trim();
+    if (envFlussonic) {
+      try {
+        const fh = new URL(envFlussonic).hostname.toLowerCase().replace(/^www\./, '');
+        if (h === fh || h.endsWith('.' + fh)) return true;
+      } catch {
+        // ignore
+      }
+    }
+    if (h === 'stctvbd.com' || h.endsWith('.stctvbd.com')) return true;
+    for (const ch of db.channels) {
+      for (const u of [ch.streamUrl, ch.backupUrl]) {
+        if (!u) continue;
+        try {
+          const chHost = new URL(u).hostname.toLowerCase().replace(/^www\./, '');
+          if (h === chHost || h.endsWith('.' + chHost)) return true;
+        } catch {
+          // ignore
+        }
+      }
+    }
+    return isAllowedPosterHost(hostname);
+  };
+
+  // CORS-free allowlisted HLS proxy for Flussonic & registered TV streams.
+  // Rewrites .m3u8 playlist URLs and streams .ts/.m4s segments directly with zero lag.
+  app.get('/api/tv/proxy', async (req, res) => {
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+    if (!rawUrl || !isSafeHttpUrl(rawUrl)) {
+      res.status(400).send('Invalid stream URL');
+      return;
+    }
+    let parsed: URL;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      res.status(400).send('Malformed stream URL');
+      return;
+    }
+    if (!isAllowedStreamHost(parsed.hostname)) {
+      res.status(403).send('Stream host not allowlisted');
+      return;
+    }
+    const allowBdixScrape = process.env.ALLOW_BDIX_SCRAPE === 'true';
+    if (!allowBdixScrape && isPrivateOrLocalHostname(parsed.hostname)) {
+      res.status(403).send('Private stream host disabled');
+      return;
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 15000);
+    req.on('close', () => {
+      if (!res.writableEnded) controller.abort();
+    });
+
+    try {
+      const upstream = await fetch(parsed.toString(), {
         signal: controller.signal,
         headers: {
-          'User-Agent': 'Mozilla/5.0 FanTaMediaBot/1.0',
-          Referer: `${parsed.origin}/`,
+          'User-Agent': 'Mozilla/5.0 FanTaPlayer/1.0',
+          ...(req.headers.range ? { Range: String(req.headers.range) } : {}),
         },
       });
-      if (!resp.ok) {
-        res.status(404).end();
-        return;
-      }
-      const ctype = resp.headers.get('content-type') || '';
-      if (!ctype.startsWith('image/')) {
-        res.status(415).end();
-        return;
-      }
-      const buf = Buffer.from(await resp.arrayBuffer());
-      if (buf.length === 0 || buf.length > 4 * 1024 * 1024) {
-        res.status(413).end();
-        return;
-      }
-      res.setHeader('Content-Type', ctype);
-      res.setHeader('Cache-Control', 'public, max-age=86400');
-      res.send(buf);
-    } catch {
-      res.status(502).end();
-    } finally {
       clearTimeout(timer);
+
+      if (!upstream.ok) {
+        res.status(upstream.status).send(`Upstream HTTP ${upstream.status}`);
+        return;
+      }
+
+      const ctype = (upstream.headers.get('content-type') || '').toLowerCase();
+      const isPlaylist =
+        ctype.includes('mpegurl') ||
+        ctype.includes('x-mpegurl') ||
+        parsed.pathname.toLowerCase().endsWith('.m3u8');
+
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.setHeader('Cache-Control', 'no-store');
+
+      if (isPlaylist) {
+        const text = await upstream.text();
+        const finalBase = upstream.url || parsed.toString();
+        const rewritten = text
+          .split(/\r?\n/)
+          .map((line) => {
+            const trimmed = line.trim();
+            if (!trimmed) return line;
+            if (trimmed.startsWith('#')) {
+              return line.replace(/URI="([^"]+)"/gi, (_m, uri: string) => {
+                try {
+                  const abs = new URL(uri, finalBase).toString();
+                  if (!isSafeHttpUrl(abs)) return `URI="${uri}"`;
+                  return `URI="/api/tv/proxy?url=${encodeURIComponent(abs)}"`;
+                } catch {
+                  return `URI="${uri}"`;
+                }
+              });
+            }
+            try {
+              const abs = new URL(trimmed, finalBase).toString();
+              if (!isSafeHttpUrl(abs)) return line;
+              return `/api/tv/proxy?url=${encodeURIComponent(abs)}`;
+            } catch {
+              return line;
+            }
+          })
+          .join('\n');
+        res.setHeader('Content-Type', 'application/vnd.apple.mpegurl; charset=utf-8');
+        res.status(200).send(rewritten);
+        return;
+      }
+
+      if (ctype) res.setHeader('Content-Type', ctype);
+      const contentLen = upstream.headers.get('content-length');
+      if (contentLen) res.setHeader('Content-Length', contentLen);
+      const contentRange = upstream.headers.get('content-range');
+      if (contentRange) res.setHeader('Content-Range', contentRange);
+      res.status(upstream.status);
+
+      if (upstream.body) {
+        const nodeStream = Readable.fromWeb(upstream.body as Parameters<typeof Readable.fromWeb>[0]);
+        nodeStream.on('error', () => {
+          if (!res.headersSent) res.status(502).end();
+          else res.end();
+        });
+        nodeStream.pipe(res);
+      } else {
+        const buf = Buffer.from(await upstream.arrayBuffer());
+        res.send(buf);
+      }
+    } catch {
+      clearTimeout(timer);
+      if (!res.headersSent) res.status(502).send('Stream unreachable');
+      else res.end();
     }
   });
 
@@ -721,10 +904,19 @@ async function startServer() {
       });
     }
 
+    const decodeEntities = (s: string): string =>
+      s
+        .replace(/&amp;/gi, '&')
+        .replace(/&quot;/gi, '"')
+        .replace(/&#39;|&#8217;|&#x27;/gi, "'")
+        .replace(/&nbsp;/gi, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+
     // Split by `<span class="h33">Section Title</span>` to categorize every real poster accurately
     const sectionParts = html.split(/<span\s+class="h33">([^<]+)<\/span>/i);
     for (let i = 1; i < sectionParts.length; i += 2) {
-      const heading = sectionParts[i].trim();
+      const heading = decodeEntities(sectionParts[i]);
       const body = sectionParts[i + 1] || '';
       const { category, isTrending } = mapSectionCategory(heading);
       const cardRegex = /<div\s+class="single_movie[\s\S]*?<figcaption>([\s\S]*?)<\/figcaption>/gi;
@@ -734,7 +926,7 @@ async function startServer() {
       for (const blk of blocks) {
         if (countInSec >= 10) break;
         const hrefM = blk.match(/href=["']([^"']+\/SingleMovie\/\d+[^"']*)["']/i) || blk.match(/href=["']([^"']+)["']/i);
-        const imgM = blk.match(/<img[^>]+src=["']([^"']+)["']/i);
+        const imgM = blk.match(/<img[^>]+(?:data-src|data-lazy-src|src)=["']([^"']+)["']/i);
         const capM = blk.match(/<figcaption>([\s\S]*?)<\/figcaption>/i);
         if (!hrefM?.[1] || !imgM?.[1]) continue;
         let absUrl = '';
@@ -746,7 +938,7 @@ async function startServer() {
           continue;
         }
         if (!isSafeHttpUrl(absUrl) || !isSafeHttpUrl(absPoster) || seen.has(absUrl)) continue;
-        const rawCap = (capM?.[1] || '').replace(/<[^>]+>/g, ' ').replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim();
+        const rawCap = decodeEntities((capM?.[1] || '').replace(/<[^>]+>/g, ' '));
         const fileFallback = decodeURIComponent(absPoster.split('/').pop() || '')
           .replace(/\.(jpg|jpeg|png|webp)$/i, '')
           .replace(/_/g, ' ')
@@ -757,12 +949,18 @@ async function startServer() {
         const year = extractYearTag(rawTitle) || extractYearTag(absPoster) || '2026';
         const quality = extractQualityTag(rawTitle) || extractQualityTag(absPoster) || 'HD';
         const sizeM = blk.match(/<h6>\s*([^<]+?)\s*<\/h6>/i);
-        const views = sizeM?.[1]?.replace(/<[^>]+>/g, '').trim() || undefined;
-        const cleanTitle = rawTitle
-          .replace(/\(\d{4}\)/g, '')
-          .replace(/\b(4K|2160P|1080P|720P|WEB-?DL|WEBRIP|HDTC|CAMRIP|HDRIP|BLURAY|WEBHD)\b/gi, '')
-          .replace(/\s{2,}/g, ' ')
-          .trim() || rawTitle;
+        const capViewsM = rawTitle.match(/\b(\d[\d,.]*[KM]?\s*views?)\b/i);
+        const views =
+          sizeM?.[1]?.replace(/<[^>]+>/g, '').trim() ||
+          (capViewsM ? capViewsM[1].replace(/\s+/g, ' ').trim() : undefined);
+        const cleanTitle =
+          rawTitle
+            .replace(/\(\d{4}\)/g, '')
+            .replace(/\b\d[\d,.]*[KM]?\s*views?\b/gi, '')
+            .replace(/\bdownload\b/gi, '')
+            .replace(/\b(4K|2160P|1080P|720P|WEB-?DL|WEBRIP|HDTC|CAMRIP|HDRIP|BLURAY|WEBHD)\b/gi, '')
+            .replace(/\s{2,}/g, ' ')
+            .trim() || rawTitle;
 
         seen.add(absUrl);
         const { firstSeenAt, isNew } = stampFirstSeen(absUrl, now - (out.length + 1) * 1000);
@@ -1058,8 +1256,80 @@ async function startServer() {
       lastLiveCatalog = sorted;
       lastCatalogSyncAt = now;
       saveCatalogCache();
+      // Pre-warm posters in the background (max 4 concurrent) so browsing is instant
+      void prewarmPosterCache(sorted);
     }
     return sorted.length > 0 ? sorted : lastLiveCatalog;
+  }
+
+  let posterPrewarmRunning = false;
+  async function prewarmPosterCache(items: LiveCatalogRecord[]): Promise<void> {
+    if (posterPrewarmRunning) return;
+    posterPrewarmRunning = true;
+    try {
+      ensurePosterCacheDir();
+      const targets: string[] = [];
+      for (const item of items) {
+        if (!item.posterUrl) continue;
+        let rawUrl = item.posterUrl;
+        if (rawUrl.startsWith('/api/catalog/poster?url=')) {
+          try {
+            rawUrl = decodeURIComponent(rawUrl.slice('/api/catalog/poster?url='.length));
+          } catch {
+            continue;
+          }
+        }
+        if (!isSafeHttpUrl(rawUrl)) continue;
+        const hash = crypto.createHash('sha256').update(rawUrl).digest('hex');
+        const dataPath = path.resolve(POSTER_CACHE_DIR, `${hash}.bin`);
+        if (fs.existsSync(dataPath)) continue;
+        targets.push(rawUrl);
+      }
+
+      const workers = Array.from({ length: Math.min(4, targets.length) }, async () => {
+        while (targets.length > 0) {
+          const nextUrl = targets.shift();
+          if (!nextUrl) break;
+          let parsed: URL;
+          try {
+            parsed = new URL(nextUrl);
+          } catch {
+            continue;
+          }
+          if (!isAllowedPosterHost(parsed.hostname)) continue;
+          const allowBdixScrape = process.env.ALLOW_BDIX_SCRAPE === 'true';
+          if (!allowBdixScrape && isPrivateOrLocalHostname(parsed.hostname)) continue;
+          const hash = crypto.createHash('sha256').update(parsed.toString()).digest('hex');
+          const dataPath = path.resolve(POSTER_CACHE_DIR, `${hash}.bin`);
+          const metaPath = path.resolve(POSTER_CACHE_DIR, `${hash}.type`);
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 12000);
+          try {
+            const resp = await fetch(parsed.toString(), {
+              signal: controller.signal,
+              headers: {
+                'User-Agent': 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 FanTaMediaBot/1.0',
+                Referer: `${parsed.origin}/`,
+              },
+            });
+            if (!resp.ok) continue;
+            const ctype = (resp.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+            if (!ctype.startsWith('image/')) continue;
+            const buf = Buffer.from(await resp.arrayBuffer());
+            if (buf.length === 0 || buf.length > 8 * 1024 * 1024) continue;
+            fs.writeFileSync(dataPath, buf);
+            fs.writeFileSync(metaPath, ctype, 'utf8');
+          } catch {
+            // Skip unreachable posters quietly in background
+          } finally {
+            clearTimeout(timer);
+          }
+        }
+      });
+      await Promise.all(workers);
+    } finally {
+      posterPrewarmRunning = false;
+    }
   }
 
   // Auto-pull fresh posters & newly added movies every 15 minutes in the background
@@ -1067,12 +1337,16 @@ async function startServer() {
     void refreshLiveCatalog(true);
   }, 15 * 60 * 1000);
 
-  // Live catalog extractor strictly for sites registered in db.sites (no arbitrary URL SSRF)
-  app.get('/api/catalog/live-items', async (req, res) => {
+  // Live catalog endpoint: ALWAYS returns cached items instantly so browsing never slows down.
+  // Live scraping + poster downloads run strictly in the background.
+  app.get('/api/catalog/live-items', (req, res) => {
     const force = req.query.force === '1';
-    const items = await refreshLiveCatalog(force);
+    if (force || lastLiveCatalog.length === 0 || Date.now() - lastCatalogSyncAt > 15 * 60 * 1000) {
+      void refreshLiveCatalog(force);
+    }
     res.json({
-      items,
+      items: lastLiveCatalog,
+      syncing: posterPrewarmRunning,
       checkedAt: lastCatalogSyncAt ? new Date(lastCatalogSyncAt).toISOString() : new Date().toISOString(),
     });
   });
