@@ -99,8 +99,59 @@ function loadDatabase(): FanTaDatabase {
         s.isPrimary = true;
       }
     }
-    return {
-      channels: Array.isArray(parsed.channels) ? parsed.channels : INITIAL_DATABASE.channels,
+    const legacySeedIds = new Set([
+      'ch-stctvbd',
+      'ch-stcfunbd',
+      'ch-somoy-news',
+      'ch-jamuna-tv',
+      'ch-independent-tv',
+      'ch-ntv',
+      'ch-channel-i',
+      'ch-ekattor',
+      'ch-atn-news',
+      'ch-news24',
+      'ch-maasranga',
+      'ch-rtv',
+      'ch-banglavision',
+      'ch-btv',
+      'ch-tsports',
+      'ch-gtv-portal',
+      'ch-mux-test',
+      'ch-sintel-demo',
+      'ch-al-jazeera',
+      'ch-dw-english',
+    ]);
+    let loadedChannels = Array.isArray(parsed.channels)
+      ? parsed.channels
+      : INITIAL_DATABASE.channels.map((c) => ({ ...c }));
+    let didMigrate = false;
+    if (!loadedChannels.some((c) => c.id.startsWith('ch-stc-'))) {
+      const customChannels = loadedChannels.filter(
+        (c) => !legacySeedIds.has(c.id) || Boolean(c.playlistId),
+      );
+      loadedChannels = [
+        ...INITIAL_DATABASE.channels.map((c) => ({ ...c })),
+        ...customChannels.map((c, idx) => ({
+          ...c,
+          order: INITIAL_DATABASE.channels.length + idx + 1,
+        })),
+      ];
+      didMigrate = true;
+    }
+
+    const rawFlussonicBase = (process.env.FLUSSONIC_BASE_URL || '').trim().replace(/\/+$/, '');
+    if (rawFlussonicBase && /^https?:\/\//i.test(rawFlussonicBase)) {
+      for (const ch of loadedChannels) {
+        if (!ch.id.startsWith('ch-stc-')) continue;
+        const streamKey = ch.id.slice('ch-stc-'.length);
+        if (!/^\d+$/.test(streamKey)) continue;
+        ch.streamUrl = `${rawFlussonicBase}/${streamKey}/index.m3u8`;
+        ch.backupUrl = `${rawFlussonicBase}/${streamKey}/mpegts`;
+      }
+    }
+
+    const resultDb: FanTaDatabase = {
+      channels: loadedChannels,
       sites: loadedSites,
       playlists: Array.isArray(parsed.playlists) ? parsed.playlists : [],
       apkRelease: parsed.apkRelease
@@ -110,6 +161,10 @@ function loadDatabase(): FanTaDatabase {
       adminAuth: parsed.adminAuth,
       updatedAt: parsed.updatedAt || new Date().toISOString(),
     };
+    if (didMigrate) {
+      saveDatabase(resultDb);
+    }
+    return resultDb;
   } catch {
     return JSON.parse(JSON.stringify(INITIAL_DATABASE));
   }

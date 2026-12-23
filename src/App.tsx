@@ -47,7 +47,7 @@ export default function App() {
   const [isScanning, setIsScanning] = useState(false);
 
   const [activeChannelId, setActiveChannelId] = useState<string>(
-    INITIAL_DATABASE.channels.find((c) => c.id === 'ch-mux-test')?.id ||
+    INITIAL_DATABASE.channels.find((c) => c.id === 'ch-stc-102')?.id ||
       INITIAL_DATABASE.channels[0].id
   );
   const [playerMode, setPlayerMode] = useState<PlayerMode>('inline');
@@ -63,7 +63,7 @@ export default function App() {
     } catch {
       // ignore
     }
-    return new Set(['ch-stctvbd', 'ch-stcfunbd']);
+    return new Set(['ch-stc-102', 'ch-stc-109']);
   });
 
   const hasAutoScannedRef = useRef(false);
