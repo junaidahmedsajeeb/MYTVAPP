@@ -177,7 +177,7 @@ export const SavedAndApkView: React.FC<SavedAndApkViewProps> = ({
               ) : (
                 <div className="inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-white/5 text-xs text-slate-400 border border-white/8">
                   <Smartphone className="w-4 h-4" />
-                  Set GitHub APK URL in Admin
+                  Installable Web App Ready
                 </div>
               )}
 
@@ -252,7 +252,7 @@ export const SavedAndApkView: React.FC<SavedAndApkViewProps> = ({
                 </button>
               </div>
               <p className="text-xs text-slate-400 leading-relaxed">
-                Drop this workflow into <span className="font-mono text-slate-300">.github/workflows/build-apk.yml</span> inside your Android WebView/Leanback wrapper repository, then paste the published APK download URL in FanTa Admin.
+                Drop this workflow into <span className="font-mono text-slate-300">.github/workflows/build-apk.yml</span> inside your Android WebView/Leanback wrapper repository to build and publish a standalone APK release.
               </p>
             </div>
             <pre className="rounded-xl bg-[#090B0E] border border-white/8 p-4 text-[11px] font-mono text-slate-300 overflow-x-auto leading-relaxed">

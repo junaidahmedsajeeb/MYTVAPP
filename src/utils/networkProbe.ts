@@ -69,52 +69,67 @@ export async function runSmartNetworkScan(
   onProgress: (url: string, result: ReachabilityResult) => void
 ): Promise<void> {
   const uniqueUrls = Array.from(new Set(urls.filter(isSafeHttpUrl)));
-  const publicUrls = uniqueUrls.filter((u) => !isPrivateOrBdixIp(u));
+  const byOrigin = new Map<string, string[]>();
+  for (const u of uniqueUrls) {
+    try {
+      const origin = new URL(u).origin;
+      const list = byOrigin.get(origin) || [];
+      list.push(u);
+      byOrigin.set(origin, list);
+    } catch {
+      // ignore invalid
+    }
+  }
+
+  const originGroups = Array.from(byOrigin.values());
+  const samplePublicUrls = originGroups
+    .map((group) => group[0])
+    .filter((u) => !isPrivateOrBdixIp(u));
 
   // Mark all as checking immediately
   for (const u of uniqueUrls) {
     onProgress(u, { status: 'checking', checkedAt: Date.now() });
   }
 
-  // Kick off server-side HEAD probe for public URLs in parallel as a CORS/mixed-content helper
+  // Kick off server-side probe for public origins in parallel as a CORS/mixed-content helper
   const serverPromise =
-    publicUrls.length > 0
+    samplePublicUrls.length > 0
       ? fetch('/api/check-public-urls', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ urls: publicUrls.slice(0, 30) }),
+          body: JSON.stringify({ urls: samplePublicUrls.slice(0, 30) }),
         })
           .then((r) => (r.ok ? r.json() : { results: {} }))
           .catch(() => ({ results: {} }))
       : Promise.resolve({ results: {} });
 
-  // Run browser-side probes in gentle batches of 6 so mobile & TV WebViews stay silky smooth
   const serverDataPromise = serverPromise as Promise<{
     results: Record<string, { status: 'working' | 'slow' | 'unreachable'; latencyMs?: number }>;
   }>;
 
-  const batchSize = 6;
-  for (let i = 0; i < uniqueUrls.length; i += batchSize) {
-    const batch = uniqueUrls.slice(i, i + batchSize);
+  // Probe ONE sample URL per origin in gentle batches of 4 so playback & thumbnails never stall
+  const batchSize = 4;
+  for (let i = 0; i < originGroups.length; i += batchSize) {
+    const batch = originGroups.slice(i, i + batchSize);
     await Promise.all(
-      batch.map(async (url) => {
-        const res = await probeUrlFromBrowser(url, isPrivateOrBdixIp(url) ? 2200 : 3200);
-        if (res.status === 'working' || res.status === 'slow') {
-          onProgress(url, res);
-          return;
+      batch.map(async (group) => {
+        const sampleUrl = group[0];
+        const res = await probeUrlFromBrowser(sampleUrl, isPrivateOrBdixIp(sampleUrl) ? 2000 : 2800);
+        let finalRes = res;
+        if (res.status !== 'working' && res.status !== 'slow') {
+          const serverData = await serverDataPromise;
+          const serverHit = serverData?.results?.[sampleUrl];
+          if (serverHit && (serverHit.status === 'working' || serverHit.status === 'slow')) {
+            finalRes = {
+              status: serverHit.status,
+              latencyMs: serverHit.latencyMs,
+              checkedAt: Date.now(),
+              source: 'server',
+            };
+          }
         }
-        // Fallback to server probe result for public non-BDIX URLs (e.g. mixed-content HTTPS->HTTP blocks)
-        const serverData = await serverDataPromise;
-        const serverHit = serverData?.results?.[url];
-        if (serverHit && (serverHit.status === 'working' || serverHit.status === 'slow')) {
-          onProgress(url, {
-            status: serverHit.status,
-            latencyMs: serverHit.latencyMs,
-            checkedAt: Date.now(),
-            source: 'server',
-          });
-        } else {
-          onProgress(url, res);
+        for (const u of group) {
+          onProgress(u, finalRes);
         }
       })
     );

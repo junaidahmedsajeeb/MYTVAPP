@@ -411,8 +411,93 @@ async function startServer() {
   });
 
   // Public bootstrap payload
+  type ServerReachabilityEntry = {
+    status: 'working' | 'slow' | 'unreachable';
+    latencyMs?: number;
+    checkedAt: number;
+    source: 'server';
+  };
+  let serverReachability: Record<string, ServerReachabilityEntry> = {};
+  let serverReachabilityRunning = false;
+
+  async function refreshServerReachability(): Promise<void> {
+    if (serverReachabilityRunning) return;
+    serverReachabilityRunning = true;
+    try {
+      const allowPrivate = process.env.ALLOW_BDIX_SCRAPE === 'true';
+      const allUrls = [
+        ...db.sites.filter((s) => s.isActive).map((s) => s.url),
+        ...db.channels.filter((c) => c.isActive).map((c) => c.streamUrl),
+      ].filter(isSafeHttpUrl);
+
+      // Deduplicate by origin so all 41 Flussonic channels share ONE fast probe
+      const byOrigin = new Map<string, string[]>();
+      for (const u of allUrls) {
+        try {
+          const parsed = new URL(u);
+          if (!allowPrivate && isPrivateOrLocalHostname(parsed.hostname)) continue;
+          const origin = parsed.origin;
+          const list = byOrigin.get(origin) || [];
+          list.push(u);
+          byOrigin.set(origin, list);
+        } catch {
+          // ignore
+        }
+      }
+
+      const entries = Array.from(byOrigin.entries());
+      const next: Record<string, ServerReachabilityEntry> = { ...serverReachability };
+      const workers = Array.from({ length: Math.min(4, entries.length) }, async () => {
+        while (entries.length > 0) {
+          const pair = entries.shift();
+          if (!pair) break;
+          const [, urls] = pair;
+          const sampleUrl = urls[0];
+          const start = Date.now();
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 3000);
+          let entry: ServerReachabilityEntry;
+          try {
+            await fetch(sampleUrl, {
+              method: 'GET',
+              redirect: 'follow',
+              signal: controller.signal,
+              headers: { 'User-Agent': 'Mozilla/5.0 FanTaHealthCheck/1.0' },
+            });
+            const latencyMs = Math.max(1, Date.now() - start);
+            entry = {
+              status: latencyMs > 1200 ? 'slow' : 'working',
+              latencyMs,
+              checkedAt: Date.now(),
+              source: 'server',
+            };
+          } catch {
+            entry = {
+              status: 'unreachable',
+              checkedAt: Date.now(),
+              source: 'server',
+            };
+          } finally {
+            clearTimeout(timer);
+          }
+          for (const u of urls) {
+            next[u] = entry;
+          }
+        }
+      });
+      await Promise.all(workers);
+      serverReachability = next;
+    } finally {
+      serverReachabilityRunning = false;
+    }
+  }
+
   app.get('/api/bootstrap', (_req, res) => {
-    res.json(stripSecrets(db));
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      ...stripSecrets(db),
+      reachability: serverReachability,
+    });
   });
 
   // Export working playable channels as standard M3U8 playlist for VLC / TiviMate / Android TV
@@ -603,8 +688,19 @@ async function startServer() {
   };
 
   // Safe image proxy strictly for allowlisted BDIX/registered site poster URLs,
-  // with disk cache + 12s timeout so large posters load instantaneously after first fetch.
+  // with RAM LRU cache + disk cache + 12s timeout so posters load in < 1ms after first fetch.
   const POSTER_CACHE_DIR = path.resolve(DATA_DIR, 'poster-cache');
+  const POSTER_MEM_MAX_ITEMS = 80;
+  const posterMemCache = new Map<string, { buf: Buffer; ctype: string }>();
+  const setPosterMemCache = (key: string, val: { buf: Buffer; ctype: string }) => {
+    if (posterMemCache.has(key)) posterMemCache.delete(key);
+    posterMemCache.set(key, val);
+    while (posterMemCache.size > POSTER_MEM_MAX_ITEMS) {
+      const oldest = posterMemCache.keys().next().value;
+      if (oldest) posterMemCache.delete(oldest);
+      else break;
+    }
+  };
   const posterInFlight = new Map<string, Promise<{ buf: Buffer; ctype: string } | { status: number }>>();
   const ensurePosterCacheDir = () => {
     if (!fs.existsSync(POSTER_CACHE_DIR)) {
@@ -636,6 +732,15 @@ async function startServer() {
     }
 
     const hash = crypto.createHash('sha256').update(parsed.toString()).digest('hex');
+    const memHit = posterMemCache.get(hash);
+    if (memHit) {
+      setPosterMemCache(hash, memHit); // refresh LRU
+      res.setHeader('Content-Type', memHit.ctype);
+      res.setHeader('Cache-Control', 'public, max-age=604800, immutable');
+      res.send(memHit.buf);
+      return;
+    }
+
     const dataPath = path.resolve(POSTER_CACHE_DIR, `${hash}.bin`);
     const metaPath = path.resolve(POSTER_CACHE_DIR, `${hash}.type`);
 
@@ -645,9 +750,11 @@ async function startServer() {
         const stat = fs.statSync(dataPath);
         if (stat.size > 0 && Date.now() - stat.mtimeMs < 7 * 24 * 60 * 60 * 1000) {
           const cachedType = fs.readFileSync(metaPath, 'utf8').trim() || 'image/jpeg';
+          const buf = fs.readFileSync(dataPath);
+          setPosterMemCache(hash, { buf, ctype: cachedType });
           res.setHeader('Content-Type', cachedType);
           res.setHeader('Cache-Control', 'public, max-age=604800, immutable');
-          res.sendFile(dataPath);
+          res.send(buf);
           return;
         }
       }
@@ -673,6 +780,7 @@ async function startServer() {
           if (!ctype.startsWith('image/')) return { status: 415 };
           const buf = Buffer.from(await resp.arrayBuffer());
           if (buf.length === 0 || buf.length > 8 * 1024 * 1024) return { status: 413 };
+          setPosterMemCache(hash, { buf, ctype });
           try {
             ensurePosterCacheDir();
             fs.writeFileSync(dataPath, buf);
@@ -1286,7 +1394,7 @@ async function startServer() {
         targets.push(rawUrl);
       }
 
-      const workers = Array.from({ length: Math.min(4, targets.length) }, async () => {
+      const workers = Array.from({ length: Math.min(6, targets.length) }, async () => {
         while (targets.length > 0) {
           const nextUrl = targets.shift();
           if (!nextUrl) break;
@@ -1317,6 +1425,7 @@ async function startServer() {
             if (!ctype.startsWith('image/')) continue;
             const buf = Buffer.from(await resp.arrayBuffer());
             if (buf.length === 0 || buf.length > 8 * 1024 * 1024) continue;
+            setPosterMemCache(hash, { buf, ctype });
             fs.writeFileSync(dataPath, buf);
             fs.writeFileSync(metaPath, ctype, 'utf8');
           } catch {
@@ -2306,8 +2415,25 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distDir));
+    app.use(
+      '/assets',
+      express.static(path.resolve(distDir, 'assets'), {
+        maxAge: '1y',
+        immutable: true,
+      })
+    );
+    app.use(
+      express.static(distDir, {
+        maxAge: '1h',
+        setHeaders: (res, filePath) => {
+          if (filePath.endsWith('.html') || filePath.endsWith('sw.js')) {
+            res.setHeader('Cache-Control', 'no-cache');
+          }
+        },
+      })
+    );
     app.use((_req, res) => {
+      res.setHeader('Cache-Control', 'no-cache');
       res.sendFile(path.resolve(distDir, 'index.html'));
     });
   }
@@ -2316,13 +2442,21 @@ async function startServer() {
     console.log(`FanTa server running on http://localhost:${PORT}`);
     setTimeout(() => {
       void refreshLiveCatalog(true);
-    }, 2500);
+    }, 1000);
+    setTimeout(() => {
+      void refreshServerReachability();
+    }, 1500);
     if ((process.env.STC_PANEL_API_KEY || '').trim()) {
       setTimeout(() => {
         void syncFromStcPanel();
       }, 4000);
     }
   });
+
+  // Refresh server-side reachability cache every 3 minutes in background (zero browser lag)
+  setInterval(() => {
+    void refreshServerReachability();
+  }, 3 * 60 * 1000);
 
   // Optional automatic periodic public M3U & STC Panel refresh (every 6 hours)
   const AUTO_SYNC_INTERVAL_MS = 6 * 60 * 60 * 1000;

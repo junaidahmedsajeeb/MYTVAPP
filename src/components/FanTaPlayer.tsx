@@ -186,10 +186,14 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
     if (looksLikeHls && Hls.isSupported()) {
       const hls = new Hls({
         enableWorker: true,
-        lowLatencyMode: true,
-        backBufferLength: 60,
-        maxBufferLength: 24,
+        lowLatencyMode: false,
+        backBufferLength: 30,
+        maxBufferLength: 18,
+        maxMaxBufferLength: 36,
+        startLevel: -1,
         manifestLoadingTimeOut: 10000,
+        manifestLoadingMaxRetry: 2,
+        fragLoadingMaxRetry: 3,
       });
       hlsRef.current = hls;
       hls.loadSource(effectivePlayUrl);

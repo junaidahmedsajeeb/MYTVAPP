@@ -49,6 +49,7 @@ function isValidPosterSrc(src?: string): boolean {
 interface PosterCardProps {
   item: MediaCatalogItem;
   idx: number;
+  eager?: boolean;
   onSelect: (item: MediaCatalogItem) => void;
   onBroken?: (id: string) => void;
 }
@@ -64,7 +65,7 @@ function cleanDisplayTitle(raw: string): string {
   );
 }
 
-const PosterCard: React.FC<PosterCardProps> = ({ item, idx, onSelect, onBroken }) => {
+const PosterCard: React.FC<PosterCardProps> = ({ item, idx, eager = false, onSelect, onBroken }) => {
   const [imgFailed, setImgFailed] = useState(false);
   const [imgLoaded, setImgLoaded] = useState(false);
 
@@ -80,7 +81,7 @@ const PosterCard: React.FC<PosterCardProps> = ({ item, idx, onSelect, onBroken }
     <button
       type="button"
       onClick={() => onSelect({ ...item, title: displayTitle })}
-      style={{ animationDelay: `${Math.min(idx * 30, 220)}ms` }}
+      style={{ animationDelay: `${Math.min(idx * 20, 120)}ms` }}
       className="fanta-stagger-card fanta-card-lift group relative aspect-[2/3] w-full rounded-xl overflow-hidden text-left border border-white/10 hover:border-[var(--fanta-accent,#F97316)]/75 bg-[#121721]"
     >
       {/* Smooth loading shimmer until cached/real poster finishes loading */}
@@ -92,7 +93,7 @@ const PosterCard: React.FC<PosterCardProps> = ({ item, idx, onSelect, onBroken }
       <img
         src={item.posterUrl}
         alt={displayTitle}
-        loading={idx < 8 ? 'eager' : 'lazy'}
+        loading={eager ? 'eager' : 'lazy'}
         decoding="async"
         referrerPolicy="no-referrer"
         onLoad={() => setImgLoaded(true)}
@@ -100,7 +101,7 @@ const PosterCard: React.FC<PosterCardProps> = ({ item, idx, onSelect, onBroken }
           setImgFailed(true);
           onBroken?.(item.id);
         }}
-        className={`w-full h-full object-cover transition-all duration-500 ease-out group-hover:scale-106 ${
+        className={`w-full h-full object-cover transition-all duration-300 ease-out group-hover:scale-105 ${
           imgLoaded ? 'opacity-100' : 'opacity-0'
         }`}
       />
@@ -155,6 +156,7 @@ interface PosterShelfRowProps {
   title: string;
   items: MediaCatalogItem[];
   isTrending?: boolean;
+  isFirstShelf?: boolean;
   onSelectCard: (item: MediaCatalogItem) => void;
   onViewAll: () => void;
   onBroken: (id: string) => void;
@@ -164,6 +166,7 @@ const PosterShelfRow: React.FC<PosterShelfRowProps> = ({
   title,
   items,
   isTrending,
+  isFirstShelf = false,
   onSelectCard,
   onViewAll,
   onBroken,
@@ -217,7 +220,13 @@ const PosterShelfRow: React.FC<PosterShelfRowProps> = ({
               key={item.id}
               className="snap-start shrink-0 w-[44vw] sm:w-[180px] md:w-[192px] lg:w-[200px]"
             >
-              <PosterCard item={item} idx={idx} onSelect={onSelectCard} onBroken={onBroken} />
+              <PosterCard
+                item={item}
+                idx={idx}
+                eager={isFirstShelf && idx < 4}
+                onSelect={onSelectCard}
+                onBroken={onBroken}
+              />
             </div>
           ))}
         </div>
@@ -287,7 +296,7 @@ export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
     void fetchLiveCatalog(false);
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
-        void fetchLiveCatalog(true);
+        void fetchLiveCatalog(false);
       }
     }, AUTO_REFRESH_MS);
     return () => window.clearInterval(timer);
@@ -473,12 +482,13 @@ export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
         </div>
       ) : (
         <div className="space-y-9">
-          {activeShelves.map((shelf) => (
+          {activeShelves.map((shelf, shelfIdx) => (
             <PosterShelfRow
               key={shelf.key}
               title={shelf.title}
               items={shelf.items}
               isTrending={shelf.category === 'Trending'}
+              isFirstShelf={shelfIdx === 0}
               onSelectCard={setActiveCard}
               onViewAll={() =>
                 setViewAllShelf({ title: shelf.title, category: shelf.category })

@@ -1,12 +1,15 @@
-import { Bookmark, Globe, ShieldCheck, Tv } from 'lucide-react';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AdminPanel } from './components/AdminPanel.tsx';
+import { ArrowLeft, Bookmark, Globe, Tv } from 'lucide-react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { FanTaLogo } from './components/FanTaLogo.tsx';
 import { FanTaPlayer } from './components/FanTaPlayer.tsx';
 import { FtpHubView } from './components/FtpHubView.tsx';
 import { LiveTvView } from './components/LiveTvView.tsx';
 import { PortalViewerModal } from './components/PortalViewerModal.tsx';
 import { SavedAndApkView } from './components/SavedAndApkView.tsx';
+
+const AdminPanel = lazy(() =>
+  import('./components/AdminPanel.tsx').then((m) => ({ default: m.AdminPanel }))
+);
 import { DEFAULT_FEATURES, INITIAL_DATABASE } from './data/seedData.ts';
 import { useOnlineStatus } from './hooks/usePWAInstall.ts';
 import { useTvRemote } from './hooks/useTvRemote.ts';
@@ -24,11 +27,17 @@ import { runSmartNetworkScan, sortChannelsSmart, sortSitesSmart } from './utils/
 
 const FAVORITES_STORAGE_KEY = 'fanta-favorites-v1';
 const BOOTSTRAP_POLL_MS = 120_000; // Auto-refresh server sites/channels every 2 min
-const SCAN_REFRESH_MS = 300_000; // Re-probe network reachability every 5 min
+
+function isAdminRoute(): boolean {
+  if (typeof window === 'undefined') return false;
+  const p = window.location.pathname.toLowerCase();
+  const h = window.location.hash.toLowerCase();
+  return p === '/admin' || p.startsWith('/admin/') || h === '#/admin' || h.startsWith('#/admin/');
+}
 
 export default function App() {
   const isOnline = useOnlineStatus();
-  const [activeTab, setActiveTab] = useState<ActiveTab>('tv');
+  const [activeTab, setActiveTab] = useState<ActiveTab>(() => (isAdminRoute() ? 'admin' : 'tv'));
   const [tvMode, setTvMode] = useState(false);
 
   const [channels, setChannels] = useState<TVChannel[]>(INITIAL_DATABASE.channels);
@@ -66,7 +75,6 @@ export default function App() {
     return new Set(['ch-stc-102', 'ch-stc-109']);
   });
 
-  const hasAutoScannedRef = useRef(false);
   const isScanningRef = useRef(false);
   const sitesRef = useRef(sites);
   const channelsRef = useRef(channels);
@@ -103,6 +111,9 @@ export default function App() {
         setSettings(data.settings);
         setAutoSortReachable(Boolean(data.settings.autoSortReachable));
       }
+      if (data.reachability && typeof data.reachability === 'object') {
+        setReachability((prev) => ({ ...prev, ...(data.reachability as Record<string, ReachabilityResult>) }));
+      }
     } catch {
       // Keep bundled seed catalog visible offline
     }
@@ -129,6 +140,22 @@ export default function App() {
       document.removeEventListener('visibilitychange', onVisible);
     };
   }, [fetchBootstrap]);
+
+  useEffect(() => {
+    const syncRoute = () => {
+      if (isAdminRoute()) {
+        setActiveTab('admin');
+      } else {
+        setActiveTab((cur) => (cur === 'admin' ? 'tv' : cur));
+      }
+    };
+    window.addEventListener('popstate', syncRoute);
+    window.addEventListener('hashchange', syncRoute);
+    return () => {
+      window.removeEventListener('popstate', syncRoute);
+      window.removeEventListener('hashchange', syncRoute);
+    };
+  }, []);
 
   useEffect(() => {
     if (activeTab === 'ftp' && !features.showFtpTab) {
@@ -171,25 +198,8 @@ export default function App() {
     }
   }, []);
 
-  // Automatic initial + periodic reachability re-scan so working sites stay first
-  useEffect(() => {
-    if (!settings.autoCheckOnLaunch) return;
-    if (!hasAutoScannedRef.current) {
-      hasAutoScannedRef.current = true;
-      const bootTimer = window.setTimeout(() => {
-        void runScan();
-      }, 650);
-      const scanTimer = window.setInterval(() => {
-        if (document.visibilityState === 'visible') {
-          void runScan();
-        }
-      }, SCAN_REFRESH_MS);
-      return () => {
-        window.clearTimeout(bootTimer);
-        window.clearInterval(scanTimer);
-      };
-    }
-  }, [runScan, settings.autoCheckOnLaunch]);
+  // Reachability is pre-computed in the background on the server and delivered via /api/bootstrap,
+  // so initial browsing is instant with zero competing browser probe requests.
 
   const playableList = useMemo(
     () => sortedChannels.filter((c) => c.isActive),
@@ -272,6 +282,16 @@ export default function App() {
     setPlayerMode('inline');
   };
 
+  // Exit private /admin URL back to the public site
+  const exitAdminRoute = () => {
+    if (window.location.pathname.toLowerCase().startsWith('/admin') || window.location.hash.toLowerCase().startsWith('#/admin')) {
+      window.history.pushState({}, '', '/');
+    }
+    setActiveTab('tv');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  // Public navigation NEVER shows the Admin panel (accessible strictly via /admin)
   const navItems: { id: ActiveTab; label: string; mobileLabel: string; icon: React.ReactNode }[] = [
     { id: 'tv', label: 'Live TV', mobileLabel: 'Live TV', icon: <Tv className="w-5 h-5" /> },
     ...(features.showFtpTab
@@ -280,7 +300,6 @@ export default function App() {
     ...(features.showDownloadsTab
       ? [{ id: 'saved' as ActiveTab, label: 'Downloads', mobileLabel: 'Saved', icon: <Bookmark className="w-5 h-5" /> }]
       : []),
-    { id: 'admin', label: 'Admin', mobileLabel: 'Admin', icon: <ShieldCheck className="w-5 h-5" /> },
   ];
 
   const accentHex = settings.accentColor || '#F97316';
@@ -300,12 +319,12 @@ export default function App() {
         </div>
       )}
 
-      {/* Clean 3-Zone Top Bar Contract */}
+      {/* Clean 3-Zone Top Bar Contract (standalone minimal bar on private /admin route) */}
       <header className="sticky top-0 z-30 h-14 sm:h-16 bg-[#080A0F]/88 backdrop-blur-lg border-b border-white/8">
         <div className="max-w-[1440px] mx-auto h-full px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-8">
           {/* Zone 1: Bespoke FanTa wordmark */}
           <button
-            onClick={() => switchTab('tv')}
+            onClick={() => (activeTab === 'admin' ? exitAdminRoute() : switchTab('tv'))}
             aria-label="FanTa Home"
             className="whitespace-nowrap shrink-0"
           >
@@ -313,29 +332,43 @@ export default function App() {
           </button>
 
           {/* Zone 2: Clean Single-Line Nav Links (desktop) */}
-          <nav className="hidden md:flex items-center gap-8 text-sm font-medium">
-            {navItems.map((item) => (
-              <button
-                key={item.id}
-                onClick={() => switchTab(item.id)}
-                className={`relative py-1 transition-colors whitespace-nowrap shrink-0 ${
-                  activeTab === item.id ? 'text-white' : 'text-slate-400 hover:text-slate-100'
-                }`}
-              >
-                {item.label}
-                {activeTab === item.id && (
-                  <span
-                    className="absolute inset-x-0 -bottom-[17px] h-[2px]"
-                    style={{ backgroundColor: accentHex }}
-                  />
-                )}
-              </button>
-            ))}
-          </nav>
+          {activeTab !== 'admin' ? (
+            <nav className="hidden md:flex items-center gap-8 text-sm font-medium">
+              {navItems.map((item) => (
+                <button
+                  key={item.id}
+                  onClick={() => switchTab(item.id)}
+                  className={`relative py-1 transition-colors whitespace-nowrap shrink-0 ${
+                    activeTab === item.id ? 'text-white' : 'text-slate-400 hover:text-slate-100'
+                  }`}
+                >
+                  {item.label}
+                  {activeTab === item.id && (
+                    <span
+                      className="absolute inset-x-0 -bottom-[17px] h-[2px]"
+                      style={{ backgroundColor: accentHex }}
+                    />
+                  )}
+                </button>
+              ))}
+            </nav>
+          ) : (
+            <span className="text-xs font-medium uppercase tracking-wider text-slate-400">
+              Admin Console
+            </span>
+          )}
 
           {/* Zone 3: 1 Primary Action */}
           <div className="flex items-center shrink-0">
-            {features.showTvModeButton ? (
+            {activeTab === 'admin' ? (
+              <button
+                onClick={exitAdminRoute}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium bg-white/8 hover:bg-white/14 text-slate-100 transition-colors whitespace-nowrap shrink-0"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                Back to Site
+              </button>
+            ) : features.showTvModeButton ? (
               <button
                 onClick={() => setTvMode((v) => !v)}
                 className="px-4 py-2 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0"
@@ -406,16 +439,24 @@ export default function App() {
         )}
 
         {activeTab === 'admin' && (
-          <AdminPanel
-            token={adminToken}
-            onTokenChange={setAdminToken}
-            channels={channels}
-            sites={sites}
-            playlists={playlists}
-            apkRelease={apkRelease}
-            settings={settings}
-            onDataRefresh={fetchBootstrap}
-          />
+          <Suspense
+            fallback={
+              <div className="max-w-md mx-auto py-16 text-center text-sm text-slate-400">
+                Loading Admin Console...
+              </div>
+            }
+          >
+            <AdminPanel
+              token={adminToken}
+              onTokenChange={setAdminToken}
+              channels={channels}
+              sites={sites}
+              playlists={playlists}
+              apkRelease={apkRelease}
+              settings={settings}
+              onDataRefresh={fetchBootstrap}
+            />
+          </Suspense>
         )}
       </main>
 
@@ -460,7 +501,7 @@ export default function App() {
       )}
 
       {/* Quiet Centralized Footer */}
-      {features.showFooter && (
+      {features.showFooter && activeTab !== 'admin' && (
         <footer className="hidden md:block border-t border-white/8 bg-[#080A0F]/80">
           <div className="max-w-[1440px] mx-auto px-6 lg:px-8 py-6 flex flex-col items-center justify-center gap-2.5 text-xs text-slate-500">
             <FanTaLogo size="sm" />
@@ -493,29 +534,31 @@ export default function App() {
         </footer>
       )}
 
-      {/* Mobile Bottom Navigation Bar */}
-      <nav
-        aria-label="Primary navigation"
-        className="md:hidden fixed bottom-0 inset-x-0 z-40 h-14 pb-safe bg-[#0B0E14]/95 backdrop-blur-lg border-t border-white/10 grid items-center"
-        style={{ gridTemplateColumns: `repeat(${navItems.length}, minmax(0, 1fr))` }}
-      >
-        {navItems.map((item) => {
-          const active = activeTab === item.id;
-          return (
-            <button
-              key={item.id}
-              onClick={() => switchTab(item.id)}
-              className={`flex flex-col items-center justify-center gap-0.5 h-full transition-colors ${
-                active ? 'text-[#F97316]' : 'text-slate-400'
-              }`}
-              style={active ? { color: accentHex } : undefined}
-            >
-              {item.icon}
-              <span className="text-[10px] font-medium leading-none">{item.mobileLabel}</span>
-            </button>
-          );
-        })}
-      </nav>
+      {/* Mobile Bottom Navigation Bar (hidden on private /admin route) */}
+      {activeTab !== 'admin' && (
+        <nav
+          aria-label="Primary navigation"
+          className="md:hidden fixed bottom-0 inset-x-0 z-40 h-14 pb-safe bg-[#0B0E14]/95 backdrop-blur-lg border-t border-white/10 grid items-center"
+          style={{ gridTemplateColumns: `repeat(${navItems.length}, minmax(0, 1fr))` }}
+        >
+          {navItems.map((item) => {
+            const active = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                onClick={() => switchTab(item.id)}
+                className={`flex flex-col items-center justify-center gap-0.5 h-full transition-colors ${
+                  active ? 'text-[#F97316]' : 'text-slate-400'
+                }`}
+                style={active ? { color: accentHex } : undefined}
+              >
+                {item.icon}
+                <span className="text-[10px] font-medium leading-none">{item.mobileLabel}</span>
+              </button>
+            );
+          })}
+        </nav>
+      )}
     </div>
   );
 }
