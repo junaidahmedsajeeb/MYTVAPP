@@ -152,7 +152,8 @@ export default function App() {
               return currentId;
             });
           } else if (
-            activeList.some((c) => nextReach[c.streamUrl]?.status === 'unreachable')
+            activeList.length > 0 &&
+            activeList.every((c) => Boolean(nextReach[c.streamUrl]?.status))
           ) {
             hasAutoSelectedOnlineRef.current = true;
           }

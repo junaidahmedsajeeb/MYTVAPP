@@ -530,6 +530,20 @@ async function startServer() {
     return candidate;
   };
 
+  const buildStreamHeaders = (targetUrl: URL, rangeHeader?: string): Record<string, string> => {
+    const host = targetUrl.hostname.toLowerCase();
+    const isStc = host === 'stctvbd.com' || host.endsWith('.stctvbd.com');
+    const origin = isStc ? 'http://stctvbd.com' : targetUrl.origin;
+    const headers: Record<string, string> = {
+      'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/126.0 Safari/537.36',
+      Accept: '*/*',
+      Referer: `${origin}/`,
+      Origin: origin,
+    };
+    if (rangeHeader) headers.Range = rangeHeader;
+    return headers;
+  };
+
   async function probeRealStreamUrl(rawUrl: string, allowPrivate: boolean): Promise<{
     status: 'working' | 'slow' | 'unreachable';
     latencyMs?: number;
@@ -549,13 +563,13 @@ async function startServer() {
 
     const start = Date.now();
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 3200);
+    const timer = setTimeout(() => controller.abort(), 3800);
     try {
       const resp = await fetch(parsed.toString(), {
         method: 'GET',
         redirect: 'follow',
         signal: controller.signal,
-        headers: { 'User-Agent': 'Mozilla/5.0 FanTaHealthCheck/1.0' },
+        headers: buildStreamHeaders(parsed),
       });
       const manifestMs = Math.max(1, Date.now() - start);
       if (!resp.ok) return { status: 'unreachable' };
@@ -578,7 +592,7 @@ async function startServer() {
             method: 'GET',
             redirect: 'follow',
             signal: controller.signal,
-            headers: { 'User-Agent': 'Mozilla/5.0 FanTaHealthCheck/1.0' },
+            headers: buildStreamHeaders(new URL(targetSeg)),
           });
           if (!vResp.ok) return { status: 'unreachable' };
           const vText = await vResp.text();
@@ -594,7 +608,7 @@ async function startServer() {
           method: 'GET',
           redirect: 'follow',
           signal: controller.signal,
-          headers: { 'User-Agent': 'Mozilla/5.0 FanTaHealthCheck/1.0' },
+          headers: buildStreamHeaders(new URL(targetSeg)),
         });
         if (!segResp.ok) return { status: 'unreachable' };
         if (segResp.body) {
@@ -1149,6 +1163,67 @@ async function startServer() {
     return isAllowedPosterHost(hostname);
   };
 
+  // Lightweight read-only diagnostic endpoint so admins can verify exact upstream HTTP / CORS behavior.
+  app.get('/api/tv/diagnose', async (req, res) => {
+    const rawInput = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+    const rawUrl = normalizeStreamUrl(rawInput);
+    if (!rawUrl || !isSafeHttpUrl(rawUrl)) {
+      res.status(400).json({ ok: false, error: 'Invalid stream URL' });
+      return;
+    }
+    let parsed: URL;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      res.status(400).json({ ok: false, error: 'Malformed stream URL' });
+      return;
+    }
+    if (!isAllowedStreamHost(parsed.hostname)) {
+      res.status(403).json({ ok: false, error: 'Stream host not allowlisted' });
+      return;
+    }
+    const allowBdixScrape = process.env.ALLOW_BDIX_SCRAPE === 'true';
+    const isLearnedHost = learnedStreamHosts.has(parsed.hostname.toLowerCase().replace(/^www\./, ''));
+    if (!allowBdixScrape && !isLearnedHost && isPrivateOrLocalHostname(parsed.hostname)) {
+      res.status(403).json({ ok: false, error: 'ALLOW_BDIX_SCRAPE is not enabled for private hosts' });
+      return;
+    }
+    const t0 = Date.now();
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    try {
+      const resp = await fetch(parsed.toString(), {
+        redirect: 'follow',
+        signal: controller.signal,
+        headers: buildStreamHeaders(parsed),
+      });
+      const ms = Date.now() - t0;
+      const acao = resp.headers.get('access-control-allow-origin') || null;
+      const contentType = resp.headers.get('content-type') || null;
+      const sample = (await resp.text()).slice(0, 220);
+      res.json({
+        ok: resp.ok,
+        status: resp.status,
+        latencyMs: ms,
+        finalUrl: resp.url || parsed.toString(),
+        contentType,
+        accessControlAllowOrigin: acao,
+        hasExtM3u: sample.includes('#EXTM3U'),
+        allowBdixScrape,
+      });
+    } catch (err) {
+      const e = err as { name?: string; message?: string; cause?: { code?: string } };
+      res.status(502).json({
+        ok: false,
+        latencyMs: Date.now() - t0,
+        error: e?.cause?.code || e?.name || e?.message || 'Fetch failed',
+        allowBdixScrape,
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+
   // High-speed CORS-free HLS / MPEG-TS proxy for Flussonic & registered TV streams.
   // Uses res.on('close') (NOT req.on('close')) so Node 22 never aborts GET streams early.
   app.get('/api/tv/proxy', async (req, res) => {
@@ -1187,11 +1262,10 @@ async function startServer() {
       const upstream = await fetch(parsed.toString(), {
         redirect: 'follow',
         signal: controller.signal,
-        headers: {
-          'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/126.0 Safari/537.36',
-          Accept: '*/*',
-          ...(req.headers.range ? { Range: String(req.headers.range) } : {}),
-        },
+        headers: buildStreamHeaders(
+          parsed,
+          req.headers.range ? String(req.headers.range) : undefined
+        ),
       });
       clearTimeout(timer);
 

@@ -124,6 +124,7 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
   const [swipeFeedback, setSwipeFeedback] = useState<string | null>(null);
   const [iframeKey, setIframeKey] = useState(0);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [relayReason, setRelayReason] = useState<string | null>(null);
 
   const activeUrl =
     channel && usedBackup && channel.backupUrl && isSafeHttpUrl(channel.backupUrl)
@@ -169,6 +170,7 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
     setErrorMsg(null);
     setUsedBackup(false);
     setUsedProxy(false);
+    setRelayReason(null);
     setRetryNonce(0);
     setCurrentTime(0);
     setDuration(0);
@@ -345,8 +347,9 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
         stallTimerRef.current = null;
       }
       if (!usedProxy && !needsHttpsProxy) {
+        setRelayReason(reason || 'Direct blocked (CORS/network)');
         setUsedProxy(true);
-        showFeedback('Switching to proxy stream');
+        showFeedback('Direct blocked — trying server relay');
         return;
       }
       if (
@@ -452,8 +455,12 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
           switch (data.type) {
             case Hls.ErrorTypes.NETWORK_ERROR: {
               const httpCode = Number(data.response?.code || 0);
+              const detail =
+                httpCode === 0
+                  ? 'CORS or network blocked direct stream.'
+                  : `Stream returned HTTP ${httpCode}.`;
               handleFatalFailure(
-                'Channel is currently offline or unreachable.',
+                detail,
                 httpCode === 0 || httpCode === 502 || httpCode === 504
               );
               break;
@@ -886,9 +893,14 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
                 {usedBackup
                   ? 'Switching to backup feed'
                   : shouldUseProxy
-                    ? 'Connecting via proxy'
+                    ? needsHttpsProxy
+                      ? 'HTTPS relay active'
+                      : 'Direct blocked — trying relay'
                     : 'Direct live connection'}
               </p>
+              {shouldUseProxy && !needsHttpsProxy && relayReason && (
+                <p className="text-[11px] text-slate-400">{relayReason}</p>
+              )}
             </div>
             <div className="w-44 h-0.5 rounded-full bg-white/10 overflow-hidden">
               <div className="fanta-scan-sweep h-full w-1/2 rounded-full bg-gradient-to-r from-transparent via-[#F97316] to-transparent" />
