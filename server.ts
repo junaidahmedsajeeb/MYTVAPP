@@ -1049,9 +1049,34 @@ async function startServer() {
     res.send(result.buf);
   });
 
-  // Allowlist helper for live TV HLS proxy (prevents SSRF while fixing Flussonic CORS)
+  // Allowlist helper for live TV HLS proxy (prevents SSRF while fixing Flussonic CORS & CDN redirects)
+  const learnedStreamHosts = new Set<string>();
+  const isLoopbackOrMetadataHost = (hostname: string): boolean => {
+    const h = hostname.toLowerCase();
+    return (
+      h === 'localhost' ||
+      h === '::1' ||
+      h.startsWith('127.') ||
+      h.startsWith('169.254.') ||
+      h === 'metadata.google.internal' ||
+      h === '0.0.0.0'
+    );
+  };
+  const learnStreamHost = (rawUrl: string) => {
+    try {
+      const h = new URL(rawUrl).hostname.toLowerCase().replace(/^www\./, '');
+      if (h && !isLoopbackOrMetadataHost(h) && learnedStreamHosts.size < 250) {
+        learnedStreamHosts.add(h);
+      }
+    } catch {
+      // ignore
+    }
+  };
+
   const isAllowedStreamHost = (hostname: string): boolean => {
     const h = hostname.toLowerCase().replace(/^www\./, '');
+    if (isLoopbackOrMetadataHost(h)) return false;
+    if (learnedStreamHosts.has(h)) return true;
     const envFlussonic = (process.env.FLUSSONIC_BASE_URL || '').trim();
     if (envFlussonic) {
       try {
@@ -1076,8 +1101,8 @@ async function startServer() {
     return isAllowedPosterHost(hostname);
   };
 
-  // CORS-free allowlisted HLS / MPEG-TS proxy for Flussonic & registered TV streams.
-  // Fails fast (5s timeout) so dead streams never block browser HTTP connections.
+  // High-speed CORS-free HLS / MPEG-TS proxy for Flussonic & registered TV streams.
+  // Uses res.on('close') (NOT req.on('close')) so Node 22 never aborts GET streams early.
   app.get('/api/tv/proxy', async (req, res) => {
     const rawInput = typeof req.query.url === 'string' ? req.query.url.trim() : '';
     const rawUrl = normalizeStreamUrl(rawInput);
@@ -1097,22 +1122,26 @@ async function startServer() {
       return;
     }
     const allowBdixScrape = process.env.ALLOW_BDIX_SCRAPE === 'true';
-    if (!allowBdixScrape && isPrivateOrLocalHostname(parsed.hostname)) {
+    const isLearnedHost = learnedStreamHosts.has(parsed.hostname.toLowerCase().replace(/^www\./, ''));
+    if (!allowBdixScrape && !isLearnedHost && isPrivateOrLocalHostname(parsed.hostname)) {
       res.status(403).send('Private stream host disabled');
       return;
     }
 
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 6000);
-    req.on('close', () => {
+    const timer = setTimeout(() => controller.abort(), 10000);
+    // CRITICAL: Listen on `res` close (client disconnect), NOT `req` close (request body EOF in Node 18+/22)!
+    res.on('close', () => {
       if (!res.writableEnded) controller.abort();
     });
 
     try {
       const upstream = await fetch(parsed.toString(), {
+        redirect: 'follow',
         signal: controller.signal,
         headers: {
-          'User-Agent': 'Mozilla/5.0 FanTaPlayer/1.0',
+          'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/126.0 Safari/537.36',
+          Accept: '*/*',
           ...(req.headers.range ? { Range: String(req.headers.range) } : {}),
         },
       });
@@ -1123,6 +1152,9 @@ async function startServer() {
         return;
       }
 
+      const finalBase = upstream.url || parsed.toString();
+      if (upstream.url) learnStreamHost(upstream.url);
+
       const ctype = (upstream.headers.get('content-type') || '').toLowerCase();
       const lowerPath = parsed.pathname.toLowerCase();
       const isPlaylist =
@@ -1131,6 +1163,7 @@ async function startServer() {
         lowerPath.endsWith('.m3u8');
 
       res.setHeader('Access-Control-Allow-Origin', '*');
+      res.setHeader('Access-Control-Expose-Headers', 'Content-Length, Content-Range');
       res.setHeader('Cache-Control', 'no-store');
       res.setHeader('X-Accel-Buffering', 'no');
 
@@ -1140,7 +1173,6 @@ async function startServer() {
           res.status(502).send('Invalid HLS playlist');
           return;
         }
-        const finalBase = upstream.url || parsed.toString();
         const rewritten = text
           .split(/\r?\n/)
           .map((line) => {
@@ -1151,6 +1183,7 @@ async function startServer() {
                 try {
                   const abs = new URL(uri, finalBase).toString();
                   if (!isSafeHttpUrl(abs)) return `URI="${uri}"`;
+                  learnStreamHost(abs);
                   return `URI="/api/tv/proxy?url=${encodeURIComponent(abs)}"`;
                 } catch {
                   return `URI="${uri}"`;
@@ -1160,6 +1193,7 @@ async function startServer() {
             try {
               const abs = new URL(trimmed, finalBase).toString();
               if (!isSafeHttpUrl(abs)) return line;
+              learnStreamHost(abs);
               return `/api/tv/proxy?url=${encodeURIComponent(abs)}`;
             } catch {
               return line;
@@ -1171,7 +1205,15 @@ async function startServer() {
         return;
       }
 
-      if (ctype) res.setHeader('Content-Type', ctype);
+      const outType =
+        ctype && ctype !== 'application/octet-stream'
+          ? ctype
+          : lowerPath.endsWith('.ts') || lowerPath.includes('/mpegts')
+            ? 'video/mp2t'
+            : lowerPath.endsWith('.m4s') || lowerPath.endsWith('.mp4')
+              ? 'video/mp4'
+              : ctype || 'video/mp2t';
+      res.setHeader('Content-Type', outType);
       const contentLen = upstream.headers.get('content-length');
       if (contentLen && !upstream.headers.get('content-encoding')) {
         res.setHeader('Content-Length', contentLen);

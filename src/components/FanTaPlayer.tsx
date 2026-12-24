@@ -128,22 +128,16 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
 
   const isEmbed = channel?.kind === 'embed';
   const safeActiveUrl = isSafeHttpUrl(activeUrl) ? activeUrl : '';
-  const isCrossOriginFlussonic = Boolean(
-    channel?.id?.startsWith('ch-stc-') &&
-      safeActiveUrl &&
-      typeof window !== 'undefined' &&
-      !safeActiveUrl.startsWith(window.location.origin)
-  );
-  const effectivePlayUrl =
-    !isEmbed && safeActiveUrl && (usedProxy || isCrossOriginFlussonic)
-      ? `/api/tv/proxy?url=${encodeURIComponent(safeActiveUrl)}`
-      : safeActiveUrl;
-  const isMixedContentBlocked =
-    typeof window !== 'undefined' &&
-    window.location.protocol === 'https:' &&
-    safeActiveUrl.startsWith('http://') &&
-    !usedProxy &&
-    !isCrossOriginFlussonic;
+  const isHttpsPage = typeof window !== 'undefined' && window.location.protocol === 'https:';
+  // On HTTP origins (like http://172.10.10.30:3000), try DIRECT playback first (zero proxy latency!)
+  // and automatically fall back to /api/tv/proxy if CORS or network blocks it.
+  // On HTTPS origins, proxy plain HTTP streams immediately to avoid mixed-content blocks.
+  const needsHttpsProxy = isHttpsPage && safeActiveUrl.startsWith('http://');
+  const shouldUseProxy = !isEmbed && Boolean(safeActiveUrl) && (usedProxy || needsHttpsProxy);
+  const effectivePlayUrl = shouldUseProxy
+    ? `/api/tv/proxy?url=${encodeURIComponent(safeActiveUrl)}`
+    : safeActiveUrl;
+  const isMixedContentBlocked = isHttpsPage && safeActiveUrl.startsWith('http://') && !shouldUseProxy;
 
   const showControlsTemporarily = useCallback(() => {
     setControlsVisible(true);
@@ -288,7 +282,7 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
 
     video.addEventListener('playing', onRealPlaybackStarted, { once: true });
 
-    // Frozen/black-screen watchdog: if video claims to play with 0x0 frames or stuck currentTime for 6s, auto-skip!
+    // Frozen/black-screen watchdog: if video plays with 0x0 frames or frozen time for 10s, try fallback/skip
     let lastCheckedTime = -1;
     let stuckTicks = 0;
     const stuckWatch = window.setInterval(() => {
@@ -299,14 +293,14 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
       if (noFrames || frozenTime) {
         stuckTicks += 1;
         if (noFrames && startedPlaying) setIsBuffering(true);
-        if (stuckTicks >= 3) {
+        if (stuckTicks >= 4) {
           handleFatalFailure('Channel stalled or has no video signal right now.', true);
         }
       } else {
         stuckTicks = 0;
         reportActualLatency();
       }
-    }, 2200);
+    }, 2500);
 
     const tryAutoplay = () => {
       video
@@ -341,9 +335,9 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
         window.clearTimeout(stallTimerRef.current);
         stallTimerRef.current = null;
       }
-      if (!usedProxy && !isCrossOriginFlussonic) {
+      if (!usedProxy && !needsHttpsProxy) {
         setUsedProxy(true);
-        showFeedback('Trying proxy stream...');
+        showFeedback('Switching to proxy stream');
         return;
       }
       if (
@@ -362,7 +356,7 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
       setErrorMsg(reason);
       onStreamErrorReport?.(safeActiveUrl);
       if (onAutoNextOffline) {
-        showFeedback('Offline — switching to next channel');
+        showFeedback('Offline — switching to next healthy channel');
         autoNextTimerRef.current = window.setTimeout(() => {
           onAutoNextOffline(channel.id);
         }, 650);
@@ -385,12 +379,8 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
     const looksLikeHls = lowerRaw.includes('.m3u8') || (channel.kind === 'hls' && !isRawMpegTs);
 
     if (isRawMpegTs && mpegts.isSupported()) {
-      const tsUrl =
-        effectivePlayUrl.startsWith('/api/tv/proxy')
-          ? effectivePlayUrl
-          : `/api/tv/proxy?url=${encodeURIComponent(safeActiveUrl)}`;
       const player = mpegts.createPlayer(
-        { type: 'mpegts', isLive: true, url: tsUrl },
+        { type: 'mpegts', isLive: true, url: effectivePlayUrl },
         {
           enableWorker: false,
           lazyLoad: false,
@@ -419,7 +409,7 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
       }
     } else if (looksLikeHls && Hls.isSupported()) {
       const hls = new Hls({
-        enableWorker: true,
+        enableWorker: false,
         lowLatencyMode: false,
         liveSyncDurationCount: 2,
         liveMaxLatencyDurationCount: 5,
@@ -508,7 +498,7 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
     usedBackup,
     usedProxy,
     retryNonce,
-    isCrossOriginFlussonic,
+    needsHttpsProxy,
     onStreamErrorReport,
     onStreamLatencyReport,
     onAutoNextOffline,
@@ -821,7 +811,9 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
           <video
             ref={videoRef}
             className={`w-full h-full transition-transform duration-200 ${videoTransformClass}`}
+            autoPlay
             playsInline
+            preload="auto"
             controls={false}
             onClick={togglePlayPause}
             onPlay={() => {
@@ -882,7 +874,11 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
                 CH {String(channel.number).padStart(2, '0')} · {channel.name}
               </p>
               <p className="text-[11px] font-medium text-[#FDBA74] tracking-wide uppercase">
-                {usedBackup ? 'Switching to backup feed' : usedProxy ? 'Connecting via proxy' : 'Tuning live signal'}
+                {usedBackup
+                  ? 'Switching to backup feed'
+                  : shouldUseProxy
+                    ? 'Connecting via proxy'
+                    : 'Direct live connection'}
               </p>
             </div>
             <div className="w-44 h-0.5 rounded-full bg-white/10 overflow-hidden">
