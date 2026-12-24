@@ -46,11 +46,29 @@ function isValidPosterSrc(src?: string): boolean {
   return isSafeHttpUrl(src);
 }
 
+function isAdOrBannerItem(item: MediaCatalogItem): boolean {
+  const title = (item.title || '').trim();
+  const poster = (item.posterUrl || '').trim();
+  if (
+    /^(logo|main|new|live|old|ftp|tv|advertisement)$/i.test(title) ||
+    /\b(new server fast searching|hd server hd movies only|advertisement|sponsored|discount)\b/i.test(
+      title
+    )
+  ) {
+    return true;
+  }
+  if (/\/image\/(circle|main|logo|new|hd|ads-?image)\b/i.test(poster)) {
+    return true;
+  }
+  return false;
+}
+
 interface PosterCardProps {
   item: MediaCatalogItem;
   idx: number;
   eager?: boolean;
   onSelect: (item: MediaCatalogItem) => void;
+  onLoaded?: (id: string) => void;
   onBroken?: (id: string) => void;
 }
 
@@ -65,9 +83,34 @@ function cleanDisplayTitle(raw: string): string {
   );
 }
 
-const PosterCard: React.FC<PosterCardProps> = ({ item, idx, eager = false, onSelect, onBroken }) => {
+const PosterCard: React.FC<PosterCardProps> = ({
+  item,
+  idx,
+  eager = false,
+  onSelect,
+  onLoaded,
+  onBroken,
+}) => {
+  const imgRef = useRef<HTMLImageElement | null>(null);
   const [imgFailed, setImgFailed] = useState(false);
   const [imgLoaded, setImgLoaded] = useState(false);
+
+  useEffect(() => {
+    const img = imgRef.current;
+    if (img && img.complete && img.naturalWidth > 0) {
+      setImgLoaded(true);
+      onLoaded?.(item.id);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      const el = imgRef.current;
+      if (!el || !el.complete || el.naturalWidth === 0) {
+        setImgFailed(true);
+        onBroken?.(item.id);
+      }
+    }, 8000);
+    return () => window.clearTimeout(timer);
+  }, [item.id, item.posterUrl, onLoaded, onBroken]);
 
   if (!isValidPosterSrc(item.posterUrl) || imgFailed) {
     return null;
@@ -91,12 +134,16 @@ const PosterCard: React.FC<PosterCardProps> = ({ item, idx, eager = false, onSel
 
       {/* Real Original 2:3 Movie Poster Thumbnail */}
       <img
+        ref={imgRef}
         src={item.posterUrl}
         alt={displayTitle}
         loading={eager ? 'eager' : 'lazy'}
         decoding="async"
         referrerPolicy="no-referrer"
-        onLoad={() => setImgLoaded(true)}
+        onLoad={() => {
+          setImgLoaded(true);
+          onLoaded?.(item.id);
+        }}
         onError={() => {
           setImgFailed(true);
           onBroken?.(item.id);
@@ -159,6 +206,7 @@ interface PosterShelfRowProps {
   isFirstShelf?: boolean;
   onSelectCard: (item: MediaCatalogItem) => void;
   onViewAll: () => void;
+  onLoaded: (id: string) => void;
   onBroken: (id: string) => void;
 }
 
@@ -169,6 +217,7 @@ const PosterShelfRow: React.FC<PosterShelfRowProps> = ({
   isFirstShelf = false,
   onSelectCard,
   onViewAll,
+  onLoaded,
   onBroken,
 }) => {
   const trackRef = useRef<HTMLDivElement>(null);
@@ -225,6 +274,7 @@ const PosterShelfRow: React.FC<PosterShelfRowProps> = ({
                 idx={idx}
                 eager={isFirstShelf && idx < 4}
                 onSelect={onSelectCard}
+                onLoaded={onLoaded}
                 onBroken={onBroken}
               />
             </div>
@@ -250,6 +300,7 @@ export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
   onOpenPortalModal,
 }) => {
   const [liveItems, setLiveItems] = useState<MediaCatalogItem[]>([]);
+  const [loadedIds, setLoadedIds] = useState<Set<string>>(new Set());
   const [brokenIds, setBrokenIds] = useState<Set<string>>(new Set());
   const [initialLoading, setInitialLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
@@ -261,6 +312,15 @@ export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
   const [activeCard, setActiveCard] = useState<MediaCatalogItem | null>(null);
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [savedCards, setSavedCards] = useState<Set<string>>(new Set());
+
+  const handleLoaded = useCallback((id: string) => {
+    setLoadedIds((prev) => {
+      if (prev.has(id)) return prev;
+      const next = new Set(prev);
+      next.add(id);
+      return next;
+    });
+  }, []);
 
   const handleBroken = useCallback((id: string) => {
     setBrokenIds((prev) => {
@@ -302,20 +362,27 @@ export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
     return () => window.clearInterval(timer);
   }, [fetchLiveCatalog]);
 
-  // ONLY real live items with real original thumbnails (ZERO dummy or fake cards!)
+  // ONLY real live items with real original thumbnails; loaded thumbnails always sorted FIRST!
   const realItems = useMemo(() => {
     const seen = new Set<string>();
     const valid: MediaCatalogItem[] = [];
-    const sorted = [...liveItems].sort((a, b) => (b.firstSeenAt || 0) - (a.firstSeenAt || 0));
+    const sorted = [...liveItems].sort((a, b) => {
+      const aLoaded = loadedIds.has(a.id) ? 1 : 0;
+      const bLoaded = loadedIds.has(b.id) ? 1 : 0;
+      if (aLoaded !== bLoaded) return bLoaded - aLoaded;
+      return (b.firstSeenAt || 0) - (a.firstSeenAt || 0);
+    });
     for (const item of sorted) {
-      if (!isValidPosterSrc(item.posterUrl) || brokenIds.has(item.id)) continue;
+      if (!isValidPosterSrc(item.posterUrl) || brokenIds.has(item.id) || isAdOrBannerItem(item)) {
+        continue;
+      }
       const key = `${item.serverName}:${item.title.toLowerCase()}`;
       if (seen.has(key)) continue;
       seen.add(key);
       valid.push(item);
     }
     return valid;
-  }, [liveItems, brokenIds]);
+  }, [liveItems, loadedIds, brokenIds]);
 
   const serverTabs = useMemo(() => {
     const set = new Set<string>();
@@ -341,6 +408,9 @@ export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
       if (shelf.category === 'Trending') {
         items = [...serverFiltered]
           .sort((a, b) => {
+            const aLoaded = loadedIds.has(a.id) ? 1 : 0;
+            const bLoaded = loadedIds.has(b.id) ? 1 : 0;
+            if (aLoaded !== bLoaded) return bLoaded - aLoaded;
             const newDiff = Number(Boolean(b.isNew)) - Number(Boolean(a.isNew));
             if (newDiff !== 0) return newDiff;
             return (b.firstSeenAt || 0) - (a.firstSeenAt || 0);
@@ -356,7 +426,7 @@ export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
       }
     }
     return rows;
-  }, [serverFiltered]);
+  }, [serverFiltered, loadedIds]);
 
   const viewAllItems = useMemo(() => {
     if (!viewAllShelf) return [];
@@ -475,6 +545,7 @@ export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
                 item={item}
                 idx={idx}
                 onSelect={setActiveCard}
+                onLoaded={handleLoaded}
                 onBroken={handleBroken}
               />
             ))}
@@ -493,6 +564,7 @@ export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
               onViewAll={() =>
                 setViewAllShelf({ title: shelf.title, category: shelf.category })
               }
+              onLoaded={handleLoaded}
               onBroken={handleBroken}
             />
           ))}

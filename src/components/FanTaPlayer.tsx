@@ -24,6 +24,16 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { PlayerMode, ReachabilityResult, TVChannel, ZoomMode } from '../types.ts';
 import { isSafeHttpUrl } from '../utils/networkProbe.ts';
 
+// Silence internal mpegts.js console error dumps (offline streams are handled cleanly in UI)
+if (typeof window !== 'undefined' && mpegts.LoggingControl) {
+  mpegts.LoggingControl.enableAll = false;
+  mpegts.LoggingControl.enableError = false;
+  mpegts.LoggingControl.enableWarn = false;
+  mpegts.LoggingControl.enableInfo = false;
+  mpegts.LoggingControl.enableDebug = false;
+  mpegts.LoggingControl.enableVerbose = false;
+}
+
 interface FanTaPlayerProps {
   channel: TVChannel | null;
   reachability?: ReachabilityResult;
@@ -35,6 +45,7 @@ interface FanTaPlayerProps {
   onToggleFavorite: (id: string) => void;
   defaultZoom?: 'fit' | 'cover' | 'zoom125' | 'zoom150';
   onStreamErrorReport?: (url: string) => void;
+  onStreamLatencyReport?: (url: string, latencyMs: number) => void;
   onAutoNextOffline?: (failedChannelId: string) => void;
 }
 
@@ -70,6 +81,7 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
   onToggleFavorite,
   defaultZoom = 'fit',
   onStreamErrorReport,
+  onStreamLatencyReport,
   onAutoNextOffline,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -77,7 +89,10 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
   const hlsRef = useRef<Hls | null>(null);
   const mpegtsRef = useRef<mpegts.Player | null>(null);
   const stallTimerRef = useRef<number | null>(null);
+  const autoNextTimerRef = useRef<number | null>(null);
   const hideTimerRef = useRef<number | null>(null);
+  const streamLoadStartRef = useRef<number>(0);
+  const reportedLatencyUrlRef = useRef<string | null>(null);
   const touchStartRef = useRef<{ x: number; y: number; time: number } | null>(null);
   const lastTapRef = useRef<{ side: 'left' | 'right'; time: number } | null>(null);
 
@@ -86,6 +101,7 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [usedBackup, setUsedBackup] = useState(false);
   const [usedProxy, setUsedProxy] = useState(false);
+  const [retryNonce, setRetryNonce] = useState(0);
   const [isMuted, setIsMuted] = useState(false);
   const [volume, setVolume] = useState(1);
   const [currentTime, setCurrentTime] = useState(0);
@@ -141,9 +157,14 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
 
   // Reset state on channel switch
   useEffect(() => {
+    if (autoNextTimerRef.current) {
+      window.clearTimeout(autoNextTimerRef.current);
+      autoNextTimerRef.current = null;
+    }
     setErrorMsg(null);
     setUsedBackup(false);
     setUsedProxy(false);
+    setRetryNonce(0);
     setCurrentTime(0);
     setDuration(0);
     setIsLive(false);
@@ -163,6 +184,10 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
         window.clearTimeout(stallTimerRef.current);
         stallTimerRef.current = null;
       }
+      if (autoNextTimerRef.current) {
+        window.clearTimeout(autoNextTimerRef.current);
+        autoNextTimerRef.current = null;
+      }
       if (hlsRef.current) {
         hlsRef.current.destroy();
         hlsRef.current = null;
@@ -181,18 +206,46 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
     };
     cleanupPlayers();
 
+    // If the background probe already confirmed this channel is offline and the user did not manually retry,
+    // fail cleanly without firing doomed proxy 502 requests and let auto-skip advance to an online channel.
+    if (reachability?.status === 'unreachable' && retryNonce === 0 && !usedBackup && !usedProxy) {
+      setIsBuffering(false);
+      setIsPlaying(false);
+      setErrorMsg('Channel is currently offline or unreachable on this network.');
+      if (onAutoNextOffline) {
+        autoNextTimerRef.current = window.setTimeout(() => {
+          onAutoNextOffline(channel.id);
+        }, 400);
+      }
+      return cleanupPlayers;
+    }
+
     setErrorMsg(null);
     setIsBuffering(true);
     let handledFailure = false;
     let startedPlaying = false;
+    streamLoadStartRef.current = performance.now();
+    reportedLatencyUrlRef.current = null;
 
-    const tryAutoplay = () => {
+    const reportActualLatency = () => {
+      if (reportedLatencyUrlRef.current === safeActiveUrl || streamLoadStartRef.current <= 0) return;
+      reportedLatencyUrlRef.current = safeActiveUrl;
+      const ms = Math.max(1, Math.round(performance.now() - streamLoadStartRef.current));
+      onStreamLatencyReport?.(safeActiveUrl, ms);
+    };
+
+    const markStarted = () => {
       if (stallTimerRef.current) {
         window.clearTimeout(stallTimerRef.current);
         stallTimerRef.current = null;
       }
       startedPlaying = true;
       setIsBuffering(false);
+      reportActualLatency();
+    };
+
+    const tryAutoplay = () => {
+      markStarted();
       video
         .play()
         .then(() => setIsPlaying(true))
@@ -207,7 +260,16 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
         });
     };
 
-    const handleFatalFailure = (reason: string) => {
+    const isSameOriginBackup = (() => {
+      if (!channel.backupUrl || !isSafeHttpUrl(channel.backupUrl)) return false;
+      try {
+        return new URL(channel.backupUrl).origin === new URL(safeActiveUrl).origin;
+      } catch {
+        return false;
+      }
+    })();
+
+    const handleFatalFailure = (reason: string, isNetworkUnreachable = false) => {
       if (handledFailure) return;
       handledFailure = true;
       if (stallTimerRef.current) {
@@ -219,7 +281,12 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
         showFeedback('Trying proxy stream...');
         return;
       }
-      if (!usedBackup && channel.backupUrl && isSafeHttpUrl(channel.backupUrl)) {
+      if (
+        !usedBackup &&
+        channel.backupUrl &&
+        isSafeHttpUrl(channel.backupUrl) &&
+        !(isNetworkUnreachable && isSameOriginBackup)
+      ) {
         setUsedBackup(true);
         setUsedProxy(false);
         showFeedback('Switched to backup stream');
@@ -231,7 +298,7 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
       onStreamErrorReport?.(safeActiveUrl);
       if (onAutoNextOffline) {
         showFeedback('Offline — switching to next channel');
-        window.setTimeout(() => {
+        autoNextTimerRef.current = window.setTimeout(() => {
           onAutoNextOffline(channel.id);
         }, 650);
       }
@@ -240,7 +307,7 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
     // Fast stall guard: if no manifest/frame arrives within 6s, treat as offline & auto-skip
     stallTimerRef.current = window.setTimeout(() => {
       if (!startedPlaying) {
-        handleFatalFailure('Channel did not respond in time (offline or unreachable).');
+        handleFatalFailure('Channel did not respond in time (offline or unreachable).', true);
       }
     }, 6000);
 
@@ -262,33 +329,48 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
         {
           enableWorker: false,
           lazyLoad: false,
+          stashInitialSize: 256 * 1024,
           liveBufferLatencyChasing: true,
-          liveBufferLatencyMaxLatency: 3.5,
-          liveBufferLatencyMinRemain: 0.8,
+          liveBufferLatencyMaxLatency: 5.5,
+          liveBufferLatencyMinRemain: 3.0,
         }
       );
       mpegtsRef.current = player;
       player.attachMediaElement(video);
-      player.load();
-      player.on(mpegts.Events.ERROR, () => {
-        handleFatalFailure('MPEG-TS stream is offline or unreachable.');
+      player.on(mpegts.Events.ERROR, (_errType, _errDetail, info) => {
+        const code = Number((info as { code?: number } | undefined)?.code || 0);
+        handleFatalFailure(
+          code >= 500
+            ? 'Stream server is offline or unreachable right now.'
+            : 'MPEG-TS stream is offline or unreachable.',
+          code === 502 || code === 504 || code === 0
+        );
       });
       video.addEventListener('canplay', tryAutoplay, { once: true });
-      tryAutoplay();
+      try {
+        player.load();
+      } catch {
+        handleFatalFailure('MPEG-TS stream failed to start.', true);
+      }
     } else if (looksLikeHls && Hls.isSupported()) {
       const hls = new Hls({
         enableWorker: true,
         lowLatencyMode: false,
-        backBufferLength: 24,
-        maxBufferLength: 14,
-        maxMaxBufferLength: 28,
+        liveSyncDuration: 3,
+        liveMaxLatencyDuration: 7,
+        maxLiveSyncPlaybackRate: 1.12,
+        backBufferLength: 30,
+        maxBufferLength: 20,
+        maxMaxBufferLength: 40,
+        startFragPrefetch: true,
+        highBufferWatchdogPeriod: 2,
         startLevel: -1,
-        manifestLoadingTimeOut: 4500,
-        manifestLoadingMaxRetry: 0,
-        levelLoadingTimeOut: 4500,
+        manifestLoadingTimeOut: 5500,
+        manifestLoadingMaxRetry: 1,
+        levelLoadingTimeOut: 5500,
         levelLoadingMaxRetry: 1,
-        fragLoadingTimeOut: 6000,
-        fragLoadingMaxRetry: 1,
+        fragLoadingTimeOut: 8000,
+        fragLoadingMaxRetry: 2,
       });
       hlsRef.current = hls;
       hls.loadSource(effectivePlayUrl);
@@ -301,9 +383,14 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
       hls.on(Hls.Events.ERROR, (_evt, data) => {
         if (data.fatal) {
           switch (data.type) {
-            case Hls.ErrorTypes.NETWORK_ERROR:
-              handleFatalFailure('Channel is currently offline or unreachable.');
+            case Hls.ErrorTypes.NETWORK_ERROR: {
+              const httpCode = Number(data.response?.code || 0);
+              handleFatalFailure(
+                'Channel is currently offline or unreachable.',
+                httpCode === 0 || httpCode === 502 || httpCode === 504
+              );
               break;
+            }
             case Hls.ErrorTypes.MEDIA_ERROR:
               hls.recoverMediaError();
               break;
@@ -320,20 +407,15 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
       video.addEventListener(
         'error',
         () => {
-          handleFatalFailure('Stream is offline or unreachable.');
+          handleFatalFailure('Stream is offline or unreachable.', true);
         },
         { once: true }
       );
       video
         .play()
         .then(() => {
-          startedPlaying = true;
+          markStarted();
           setIsPlaying(true);
-          setIsBuffering(false);
-          if (stallTimerRef.current) {
-            window.clearTimeout(stallTimerRef.current);
-            stallTimerRef.current = null;
-          }
         })
         .catch(() => {
           video.muted = true;
@@ -354,8 +436,11 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
     effectivePlayUrl,
     usedBackup,
     usedProxy,
+    retryNonce,
+    reachability?.status,
     isCrossOriginFlussonic,
     onStreamErrorReport,
+    onStreamLatencyReport,
     onAutoNextOffline,
     showFeedback,
   ]);
@@ -675,9 +760,13 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
             }}
             onPause={() => setIsPlaying(false)}
             onWaiting={() => setIsBuffering(true)}
+            onCanPlay={() => setIsBuffering(false)}
             onPlaying={() => setIsBuffering(false)}
             onTimeUpdate={(e) => {
               const v = e.currentTarget;
+              if (!v.paused && v.readyState >= 3) {
+                setIsBuffering(false);
+              }
               setCurrentTime(v.currentTime);
               if (Number.isFinite(v.duration) && v.duration > 0) {
                 setDuration(v.duration);
@@ -687,13 +776,15 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
               }
             }}
             onError={() => {
+              // Let HLS.js / mpegts.js handle their own errors when attached
+              if (hlsRef.current || mpegtsRef.current) return;
               if (!usedBackup && channel.backupUrl && isSafeHttpUrl(channel.backupUrl)) {
                 setUsedBackup(true);
                 showFeedback('Switched to backup stream');
               } else {
                 setIsBuffering(false);
                 setErrorMsg(
-                  'Unable to play stream on this network. Switch to a Working channel or open directly.'
+                  'Unable to play stream on this network. Switch to an Online channel or open directly.'
                 );
                 onStreamErrorReport?.(safeActiveUrl);
               }
@@ -727,9 +818,9 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
                 onClick={() => {
                   setErrorMsg(null);
                   setUsedBackup(false);
+                  setUsedProxy(false);
+                  setRetryNonce((n) => n + 1);
                   setIframeKey((k) => k + 1);
-                  const v = videoRef.current;
-                  if (v) v.load();
                 }}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#F97316] text-white text-xs font-medium hover:bg-[#EA580C] transition-colors"
               >
@@ -740,7 +831,7 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
                 onClick={onNextChannel}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/10 text-white text-xs font-medium hover:bg-white/15 transition-colors"
               >
-                Next Working
+                Next Online
                 <ChevronRight className="w-3.5 h-3.5" />
               </button>
               {safeActiveUrl && (
@@ -959,7 +1050,7 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
                 <>
                   <span aria-hidden="true">·</span>
                   <span className="text-emerald-400 font-medium tabular-nums">
-                    Working{reachability.latencyMs ? ` · ${reachability.latencyMs} ms` : ''}
+                    Online{reachability.latencyMs ? ` · ${reachability.latencyMs} ms` : ''}
                   </span>
                 </>
               )}
@@ -974,7 +1065,7 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
               {reachability?.status === 'unreachable' && (
                 <>
                   <span aria-hidden="true">·</span>
-                  <span className="text-rose-400 font-medium">Unreachable</span>
+                  <span className="text-rose-400 font-medium">Offline</span>
                 </>
               )}
             </div>

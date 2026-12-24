@@ -479,7 +479,7 @@ async function startServer() {
 
     const start = Date.now();
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 2800);
+    const timer = setTimeout(() => controller.abort(), 2500);
     try {
       const resp = await fetch(parsed.toString(), {
         method: 'GET',
@@ -487,6 +487,8 @@ async function startServer() {
         signal: controller.signal,
         headers: { 'User-Agent': 'Mozilla/5.0 FanTaHealthCheck/1.0' },
       });
+      // Measure real Time-To-First-Byte (TTFB) right when response headers arrive
+      const ttfbMs = Math.max(1, Date.now() - start);
       if (!resp.ok) {
         return { status: 'unreachable', checkedAt: Date.now(), source: 'server' };
       }
@@ -509,10 +511,9 @@ async function startServer() {
           return { status: 'unreachable', checkedAt: Date.now(), source: 'server' };
         }
       }
-      const latencyMs = Math.max(1, Date.now() - start);
       return {
-        status: latencyMs > 1600 ? 'slow' : 'working',
-        latencyMs,
+        status: ttfbMs > 1500 ? 'slow' : 'working',
+        latencyMs: ttfbMs,
         checkedAt: Date.now(),
         source: 'server',
       };
@@ -532,18 +533,21 @@ async function startServer() {
         new Set(db.channels.filter((c) => c.isActive).map((c) => c.streamUrl).filter(isSafeHttpUrl))
       );
 
-      // Probe every active TV channel individually so Working/Offline status is 100% REAL
-      const next: Record<string, ServerReachabilityEntry> = {};
+      // Probe every active TV channel individually and publish results incrementally
+      // so the UI shows real Online/Offline statuses immediately instead of waiting for all 41.
+      const seenUrls = new Set<string>();
       const chQueue = [...channelUrls];
-      const chWorkers = Array.from({ length: Math.min(4, chQueue.length) }, async () => {
+      const chWorkers = Array.from({ length: Math.min(6, chQueue.length) }, async () => {
         while (chQueue.length > 0) {
           const url = chQueue.shift();
           if (!url) break;
-          next[url] = await probeRealStreamUrl(url, allowPrivate);
+          seenUrls.add(url);
+          const result = await probeRealStreamUrl(url, allowPrivate);
+          serverReachability = { ...serverReachability, [url]: result };
         }
       });
 
-      // Probe FTP sites by origin (quick check)
+      // Probe FTP sites by origin (quick TTFB check)
       const siteByOrigin = new Map<string, string[]>();
       for (const s of db.sites) {
         if (!s.isActive || !isSafeHttpUrl(s.url)) continue;
@@ -582,12 +586,22 @@ async function startServer() {
           } finally {
             clearTimeout(timer);
           }
-          for (const u of urls) next[u] = entry;
+          const patch: Record<string, ServerReachabilityEntry> = {};
+          for (const u of urls) {
+            seenUrls.add(u);
+            patch[u] = entry;
+          }
+          serverReachability = { ...serverReachability, ...patch };
         }
       });
 
       await Promise.all([...chWorkers, ...siteWorkers]);
-      serverReachability = next;
+      // Clean out removed channels/sites so reachability stays compact
+      const pruned: Record<string, ServerReachabilityEntry> = {};
+      for (const u of seenUrls) {
+        if (serverReachability[u]) pruned[u] = serverReachability[u];
+      }
+      serverReachability = pruned;
     } finally {
       serverReachabilityRunning = false;
     }
@@ -964,7 +978,7 @@ async function startServer() {
     }
 
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 5000);
+    const timer = setTimeout(() => controller.abort(), 6000);
     req.on('close', () => {
       if (!res.writableEnded) controller.abort();
     });
@@ -993,6 +1007,7 @@ async function startServer() {
 
       res.setHeader('Access-Control-Allow-Origin', '*');
       res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('X-Accel-Buffering', 'no');
 
       if (isPlaylist) {
         const text = await upstream.text();
@@ -1037,6 +1052,7 @@ async function startServer() {
       const contentRange = upstream.headers.get('content-range');
       if (contentRange) res.setHeader('Content-Range', contentRange);
       res.status(upstream.status);
+      if (typeof res.flushHeaders === 'function') res.flushHeaders();
 
       if (upstream.body) {
         const nodeStream = Readable.fromWeb(upstream.body as Parameters<typeof Readable.fromWeb>[0]);

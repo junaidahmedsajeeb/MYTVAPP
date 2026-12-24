@@ -33,6 +33,7 @@ interface LiveTvViewProps {
   onToggleAutoSort: () => void;
   defaultZoom: 'fit' | 'cover' | 'zoom125' | 'zoom150';
   onStreamErrorReport: (url: string) => void;
+  onStreamLatencyReport?: (url: string, latencyMs: number) => void;
   onAutoNextOffline?: (failedChannelId: string) => void;
   settings: AppSettings;
 }
@@ -122,6 +123,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
   onToggleAutoSort,
   defaultZoom,
   onStreamErrorReport,
+  onStreamLatencyReport,
   onAutoNextOffline,
   settings,
 }) => {
@@ -202,6 +204,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
                   onToggleFavorite={onToggleFavorite}
                   defaultZoom={defaultZoom}
                   onStreamErrorReport={onStreamErrorReport}
+                  onStreamLatencyReport={onStreamLatencyReport}
                   onAutoNextOffline={onAutoNextOffline}
                 />
               ) : (

@@ -120,7 +120,16 @@ export default function App() {
       }
       if (data.reachability && typeof data.reachability === 'object') {
         const nextReach = data.reachability as Record<string, ReachabilityResult>;
-        setReachability((prev) => ({ ...prev, ...nextReach }));
+        setReachability((prev) => {
+          const merged: Record<string, ReachabilityResult> = { ...prev };
+          for (const [url, incoming] of Object.entries(nextReach)) {
+            const existing = merged[url];
+            if (!existing || (incoming.checkedAt || 0) >= (existing.checkedAt || 0)) {
+              merged[url] = incoming;
+            }
+          }
+          return merged;
+        });
 
         if (!hasAutoSelectedOnlineRef.current) {
           const list: TVChannel[] = Array.isArray(data.channels) ? data.channels : channelsRef.current;
@@ -160,6 +169,12 @@ export default function App() {
       }
     }, BOOTSTRAP_POLL_MS);
 
+    // Quick follow-up polls right after load so incremental server reachability
+    // replaces "Checking" with real Online/Offline statuses within seconds.
+    const t1 = window.setTimeout(() => void fetchBootstrap(), 4_000);
+    const t2 = window.setTimeout(() => void fetchBootstrap(), 10_000);
+    const t3 = window.setTimeout(() => void fetchBootstrap(), 18_000);
+
     const onVisible = () => {
       if (document.visibilityState === 'visible') {
         void fetchBootstrap();
@@ -169,6 +184,9 @@ export default function App() {
 
     return () => {
       window.clearInterval(pollTimer);
+      window.clearTimeout(t1);
+      window.clearTimeout(t2);
+      window.clearTimeout(t3);
       document.removeEventListener('visibilitychange', onVisible);
     };
   }, [fetchBootstrap]);
@@ -271,6 +289,18 @@ export default function App() {
     setReachability((prev) => ({
       ...prev,
       [url]: { status: 'unreachable', checkedAt: Date.now(), source: 'browser' },
+    }));
+  }, []);
+
+  const handleStreamLatencyReport = useCallback((url: string, latencyMs: number) => {
+    setReachability((prev) => ({
+      ...prev,
+      [url]: {
+        status: latencyMs > 1800 ? 'slow' : 'working',
+        latencyMs,
+        checkedAt: Date.now(),
+        source: 'browser',
+      },
     }));
   }, []);
 
@@ -484,6 +514,7 @@ export default function App() {
             onToggleAutoSort={() => setAutoSortReachable((v) => !v)}
             defaultZoom={settings.defaultPlayerZoom}
             onStreamErrorReport={handleStreamErrorReport}
+            onStreamLatencyReport={handleStreamLatencyReport}
             onAutoNextOffline={handleAutoNextOffline}
             settings={settings}
           />
@@ -549,6 +580,7 @@ export default function App() {
           onToggleFavorite={toggleFavorite}
           defaultZoom={settings.defaultPlayerZoom}
           onStreamErrorReport={handleStreamErrorReport}
+          onStreamLatencyReport={handleStreamLatencyReport}
           onAutoNextOffline={handleAutoNextOffline}
         />
       )}
