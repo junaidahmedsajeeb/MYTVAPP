@@ -453,34 +453,62 @@ async function startServer() {
     next();
   });
 
-  // Public bootstrap payload
+  // Public bootstrap payload + Realtime sliding health tracker
   type ServerReachabilityEntry = {
     status: 'working' | 'slow' | 'unreachable';
     latencyMs?: number;
+    segmentMs?: number;
+    consecutiveOk?: number;
+    uptimePct?: number;
+    healthyLongtime?: boolean;
     checkedAt: number;
     source: 'server';
   };
+  type ChannelHealthStats = {
+    consecutiveOk: number;
+    consecutiveFail: number;
+    history: boolean[];
+    samplesMs: number[];
+  };
   let serverReachability: Record<string, ServerReachabilityEntry> = {};
+  const channelHealthMap = new Map<string, ChannelHealthStats>();
   let serverReachabilityRunning = false;
 
-  async function probeRealStreamUrl(rawUrl: string, allowPrivate: boolean): Promise<ServerReachabilityEntry> {
-    const cleanUrl = normalizeStreamUrl(rawUrl);
-    if (!isSafeHttpUrl(cleanUrl)) {
-      return { status: 'unreachable', checkedAt: Date.now(), source: 'server' };
+  const extractLastPlaylistEntry = (playlistText: string, baseUrl: string): string | null => {
+    const lines = playlistText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    let candidate: string | null = null;
+    for (const line of lines) {
+      if (line.startsWith('#')) continue;
+      try {
+        const abs = new URL(line, baseUrl).toString();
+        if (isSafeHttpUrl(abs)) candidate = abs;
+      } catch {
+        // skip invalid line
+      }
     }
+    return candidate;
+  };
+
+  async function probeRealStreamUrl(rawUrl: string, allowPrivate: boolean): Promise<{
+    status: 'working' | 'slow' | 'unreachable';
+    latencyMs?: number;
+    segmentMs?: number;
+  }> {
+    const cleanUrl = normalizeStreamUrl(rawUrl);
+    if (!isSafeHttpUrl(cleanUrl)) return { status: 'unreachable' };
     let parsed: URL;
     try {
       parsed = new URL(cleanUrl);
     } catch {
-      return { status: 'unreachable', checkedAt: Date.now(), source: 'server' };
+      return { status: 'unreachable' };
     }
     if (!allowPrivate && isPrivateOrLocalHostname(parsed.hostname)) {
-      return { status: 'unreachable', checkedAt: Date.now(), source: 'server' };
+      return { status: 'unreachable' };
     }
 
     const start = Date.now();
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 2500);
+    const timer = setTimeout(() => controller.abort(), 3200);
     try {
       const resp = await fetch(parsed.toString(), {
         method: 'GET',
@@ -488,41 +516,137 @@ async function startServer() {
         signal: controller.signal,
         headers: { 'User-Agent': 'Mozilla/5.0 FanTaHealthCheck/1.0' },
       });
-      // Measure real Time-To-First-Byte (TTFB) right when response headers arrive
-      const ttfbMs = Math.max(1, Date.now() - start);
-      if (!resp.ok) {
-        return { status: 'unreachable', checkedAt: Date.now(), source: 'server' };
-      }
+      const manifestMs = Math.max(1, Date.now() - start);
+      if (!resp.ok) return { status: 'unreachable' };
+
       const ctype = (resp.headers.get('content-type') || '').toLowerCase();
       const lowerPath = parsed.pathname.toLowerCase();
       const looksLikePlaylist =
         ctype.includes('mpegurl') || ctype.includes('x-mpegurl') || lowerPath.endsWith('.m3u8');
 
       if (looksLikePlaylist) {
-        const text = (await resp.text()).slice(0, 512);
-        if (!text.includes('#EXTM3U')) {
-          return { status: 'unreachable', checkedAt: Date.now(), source: 'server' };
+        const text = await resp.text();
+        if (!text.includes('#EXTM3U')) return { status: 'unreachable' };
+        let finalBase = resp.url || parsed.toString();
+        let targetSeg = extractLastPlaylistEntry(text, finalBase);
+        if (!targetSeg) return { status: 'unreachable' };
+
+        // Follow one level of master playlist if it points to a variant .m3u8
+        if (/\.m3u8(\?|$)/i.test(targetSeg)) {
+          const vResp = await fetch(targetSeg, {
+            method: 'GET',
+            redirect: 'follow',
+            signal: controller.signal,
+            headers: { 'User-Agent': 'Mozilla/5.0 FanTaHealthCheck/1.0' },
+          });
+          if (!vResp.ok) return { status: 'unreachable' };
+          const vText = await vResp.text();
+          if (!vText.includes('#EXTM3U')) return { status: 'unreachable' };
+          finalBase = vResp.url || targetSeg;
+          targetSeg = extractLastPlaylistEntry(vText, finalBase);
+          if (!targetSeg) return { status: 'unreachable' };
         }
-      } else if (resp.body) {
-        // Verify at least 1 real chunk of stream/video bytes arrives, then abort cleanly
+
+        // REAL end-to-end check: fetch actual media segment bytes & measure real delay
+        const segStart = Date.now();
+        const segResp = await fetch(targetSeg, {
+          method: 'GET',
+          redirect: 'follow',
+          signal: controller.signal,
+          headers: { 'User-Agent': 'Mozilla/5.0 FanTaHealthCheck/1.0' },
+        });
+        if (!segResp.ok) return { status: 'unreachable' };
+        if (segResp.body) {
+          const reader = segResp.body.getReader();
+          const chunk = await reader.read();
+          await reader.cancel().catch(() => {});
+          if (chunk.done || !chunk.value || chunk.value.byteLength === 0) {
+            return { status: 'unreachable' };
+          }
+        }
+        const segmentMs = Math.max(1, Date.now() - segStart);
+        const totalMs = Math.max(manifestMs, segmentMs);
+        return {
+          status: totalMs > 1200 ? 'slow' : 'working',
+          latencyMs: totalMs,
+          segmentMs,
+        };
+      }
+
+      // Raw MPEG-TS / direct video: confirm real video chunk arrives
+      if (resp.body) {
         const reader = resp.body.getReader();
         const chunk = await reader.read();
         await reader.cancel().catch(() => {});
         if (chunk.done || !chunk.value || chunk.value.byteLength === 0) {
-          return { status: 'unreachable', checkedAt: Date.now(), source: 'server' };
+          return { status: 'unreachable' };
         }
       }
+      const realMs = Math.max(1, Date.now() - start);
       return {
-        status: ttfbMs > 1500 ? 'slow' : 'working',
-        latencyMs: ttfbMs,
-        checkedAt: Date.now(),
-        source: 'server',
+        status: realMs > 1200 ? 'slow' : 'working',
+        latencyMs: realMs,
+        segmentMs: realMs,
       };
     } catch {
-      return { status: 'unreachable', checkedAt: Date.now(), source: 'server' };
+      return { status: 'unreachable' };
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  function recordChannelHealth(
+    url: string,
+    probe: { status: 'working' | 'slow' | 'unreachable'; latencyMs?: number; segmentMs?: number }
+  ): ServerReachabilityEntry {
+    const prev = channelHealthMap.get(url) || {
+      consecutiveOk: 0,
+      consecutiveFail: 0,
+      history: [],
+      samplesMs: [],
+    };
+    const isOk = probe.status === 'working';
+    const isReachable = probe.status === 'working' || probe.status === 'slow';
+
+    if (isOk) {
+      prev.consecutiveOk += 1;
+      prev.consecutiveFail = 0;
+    } else if (probe.status === 'slow') {
+      prev.consecutiveOk = Math.max(0, prev.consecutiveOk - 1);
+      prev.consecutiveFail = 0;
+    } else {
+      prev.consecutiveFail += 1;
+      prev.consecutiveOk = 0;
+    }
+
+    prev.history.push(isReachable);
+    if (prev.history.length > 10) prev.history.shift();
+    if (typeof probe.latencyMs === 'number' && Number.isFinite(probe.latencyMs)) {
+      prev.samplesMs.push(probe.latencyMs);
+      if (prev.samplesMs.length > 5) prev.samplesMs.shift();
+    }
+    channelHealthMap.set(url, prev);
+
+    const okCount = prev.history.filter(Boolean).length;
+    const uptimePct = Math.round((okCount / prev.history.length) * 100);
+    const avgLatencyMs =
+      prev.samplesMs.length > 0
+        ? Math.round(prev.samplesMs.reduce((a, b) => a + b, 0) / prev.samplesMs.length)
+        : probe.latencyMs;
+
+    // Only promote a channel as "healthyLongtime" when it stays fast across multiple real segment checks
+    const healthyLongtime = prev.consecutiveOk >= 2 && uptimePct >= 80 && (avgLatencyMs ?? 9999) <= 1200;
+
+    return {
+      status: probe.status,
+      latencyMs: avgLatencyMs,
+      segmentMs: probe.segmentMs,
+      consecutiveOk: prev.consecutiveOk,
+      uptimePct,
+      healthyLongtime,
+      checkedAt: Date.now(),
+      source: 'server',
+    };
   }
 
   async function refreshServerReachability(): Promise<void> {
@@ -534,17 +658,17 @@ async function startServer() {
         new Set(db.channels.filter((c) => c.isActive).map((c) => c.streamUrl).filter(isSafeHttpUrl))
       );
 
-      // Probe every active TV channel individually and publish results incrementally
-      // so the UI shows real Online/Offline statuses immediately instead of waiting for all 41.
+      // Probe every active TV channel end-to-end (manifest + real TS segment) and publish incrementally
       const seenUrls = new Set<string>();
       const chQueue = [...channelUrls];
-      const chWorkers = Array.from({ length: Math.min(6, chQueue.length) }, async () => {
+      const chWorkers = Array.from({ length: Math.min(4, chQueue.length) }, async () => {
         while (chQueue.length > 0) {
           const url = chQueue.shift();
           if (!url) break;
           seenUrls.add(url);
-          const result = await probeRealStreamUrl(url, allowPrivate);
-          serverReachability = { ...serverReachability, [url]: result };
+          const probe = await probeRealStreamUrl(url, allowPrivate);
+          const entry = recordChannelHealth(url, probe);
+          serverReachability = { ...serverReachability, [url]: entry };
         }
       });
 
@@ -2772,10 +2896,10 @@ async function startServer() {
     }
   });
 
-  // Refresh server-side reachability cache every 3 minutes in background (zero browser lag)
+  // Realtime background channel health monitor every 45 seconds (pushes delayed/offline channels down automatically)
   setInterval(() => {
     void refreshServerReachability().then(() => refreshTvSnapshotsInBackground());
-  }, 3 * 60 * 1000);
+  }, 45 * 1000);
 
   // Optional automatic periodic public M3U & STC Panel refresh (every 6 hours)
   const AUTO_SYNC_INTERVAL_MS = 6 * 60 * 60 * 1000;

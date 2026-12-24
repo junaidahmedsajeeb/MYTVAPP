@@ -137,19 +137,19 @@ export async function runSmartNetworkScan(
 }
 
 function statusRank(r?: ReachabilityResult): number {
-  if (!r) return 2;
+  if (!r) return 3;
   switch (r.status) {
     case 'working':
-      return 0;
+      return r.healthyLongtime ? 0 : 1;
     case 'slow':
-      return 1;
+      return 2;
     case 'checking':
     case 'unknown':
-      return 2;
-    case 'unreachable':
       return 3;
+    case 'unreachable':
+      return 4;
     default:
-      return 2;
+      return 3;
   }
 }
 
@@ -160,14 +160,19 @@ export function sortChannelsSmart(
 ): TVChannel[] {
   return [...channels].sort((a, b) => {
     if (autoSortReachable) {
-      const ra = statusRank(reachability[a.streamUrl]);
-      const rb = statusRank(reachability[b.streamUrl]);
+      const rA = reachability[a.streamUrl];
+      const rB = reachability[b.streamUrl];
+      const ra = statusRank(rA);
+      const rb = statusRank(rB);
       if (ra !== rb) return ra - rb;
-      // Within working/slow, primary sources stay first, then lowest latency
+      // Within healthy/working, higher uptime first, then lowest real segment latency
+      const ua = rA?.uptimePct ?? 0;
+      const ub = rB?.uptimePct ?? 0;
+      if (ra <= 1 && ua !== ub) return ub - ua;
       if (Boolean(a.isPrimary) !== Boolean(b.isPrimary)) return a.isPrimary ? -1 : 1;
-      const la = reachability[a.streamUrl]?.latencyMs ?? 99999;
-      const lb = reachability[b.streamUrl]?.latencyMs ?? 99999;
-      if (ra <= 1 && la !== lb) return la - lb;
+      const la = rA?.latencyMs ?? 99999;
+      const lb = rB?.latencyMs ?? 99999;
+      if (ra <= 2 && la !== lb) return la - lb;
     } else if (Boolean(a.isPrimary) !== Boolean(b.isPrimary)) {
       return a.isPrimary ? -1 : 1;
     }

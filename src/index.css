@@ -160,6 +160,36 @@
   }
 }
 
+/* Modern TV Broadcast Signal Waveform Loader */
+@keyframes fantaSignalBar {
+  0%, 100% {
+    transform: scaleY(0.28);
+    opacity: 0.45;
+  }
+  50% {
+    transform: scaleY(1);
+    opacity: 1;
+  }
+}
+
+@keyframes fantaScanSweep {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(220%);
+  }
+}
+
+.fanta-signal-bar {
+  transform-origin: bottom center;
+  animation: fantaSignalBar 1s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.fanta-scan-sweep {
+  animation: fantaScanSweep 1.6s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;

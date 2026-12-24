@@ -134,17 +134,20 @@ export default function App() {
         if (!hasAutoSelectedOnlineRef.current) {
           const list: TVChannel[] = Array.isArray(data.channels) ? data.channels : channelsRef.current;
           const activeList = list.filter((c) => c.isActive);
-          const firstOnline = activeList.find((c) => {
-            const st = nextReach[c.streamUrl]?.status;
-            return st === 'working' || st === 'slow';
-          });
-          if (firstOnline) {
+          const firstHealthy =
+            activeList.find((c) => {
+              const r = nextReach[c.streamUrl];
+              return r?.status === 'working' && r?.healthyLongtime;
+            }) ||
+            activeList.find((c) => nextReach[c.streamUrl]?.status === 'working') ||
+            activeList.find((c) => nextReach[c.streamUrl]?.status === 'slow');
+          if (firstHealthy) {
             hasAutoSelectedOnlineRef.current = true;
             setActiveChannelId((currentId) => {
               const cur = activeList.find((c) => c.id === currentId);
               const curStatus = cur ? nextReach[cur.streamUrl]?.status : undefined;
-              if (!cur || curStatus === 'unreachable') {
-                return firstOnline.id;
+              if (!cur || curStatus === 'unreachable' || curStatus === 'slow') {
+                return firstHealthy.id;
               }
               return currentId;
             });
@@ -323,16 +326,17 @@ export default function App() {
       const untried = orderedCandidates.filter((c) => !autoSkipFailedRef.current.has(c.id));
       if (untried.length === 0) return;
 
-      // Prefer real online (working/slow), then unverified, skipping known unreachable
-      const nextOnline = untried.find((c) => {
-        const st = reach[c.streamUrl]?.status;
-        return st === 'working' || st === 'slow';
+      // Strictly prefer longtime healthy channels, then working, then unverified (skipping delayed/offline)
+      const nextHealthyLong = untried.find((c) => {
+        const r = reach[c.streamUrl];
+        return r?.status === 'working' && r?.healthyLongtime;
       });
+      const nextWorking = untried.find((c) => reach[c.streamUrl]?.status === 'working');
       const nextUnverified = untried.find((c) => {
         const st = reach[c.streamUrl]?.status;
-        return st !== 'unreachable';
+        return st !== 'unreachable' && st !== 'slow';
       });
-      const next = nextOnline || nextUnverified;
+      const next = nextHealthyLong || nextWorking || nextUnverified;
       if (next) {
         setActiveChannelId(next.id);
       }

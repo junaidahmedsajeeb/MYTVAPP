@@ -90,14 +90,15 @@ function statusCopy(result?: ReachabilityResult): { label: string; colorClass: s
     return { label: 'Checking', colorClass: 'text-slate-400' };
   }
   if (result.status === 'working') {
+    const tag = result.healthyLongtime ? 'Healthy' : 'Online';
     return {
-      label: result.latencyMs ? `Online · ${result.latencyMs} ms` : 'Online',
-      colorClass: 'text-emerald-400',
+      label: result.latencyMs ? `${tag} · ${result.latencyMs} ms` : tag,
+      colorClass: result.healthyLongtime ? 'text-emerald-300' : 'text-emerald-400',
     };
   }
   if (result.status === 'slow') {
     return {
-      label: result.latencyMs ? `Slow · ${result.latencyMs} ms` : 'Slow',
+      label: result.latencyMs ? `Delayed · ${result.latencyMs} ms` : 'Delayed',
       colorClass: 'text-amber-400',
     };
   }
@@ -187,7 +188,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
     () =>
       channels.filter((c) => {
         const st = reachability[c.streamUrl]?.status;
-        return c.isActive && (st === 'working' || st === 'slow');
+        return c.isActive && st === 'working';
       }).length,
     [channels, reachability]
   );
@@ -376,7 +377,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
                         : 'bg-[#131822] text-slate-300 hover:text-white hover:bg-[#1C2332]'
                     }`}
                   >
-                    {cat}
+                    {cat === 'Working' ? 'Healthy' : cat}
                   </button>
                 ))}
               </div>

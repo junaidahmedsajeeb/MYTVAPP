@@ -25,6 +25,10 @@ export type ReachabilityStatus = 'checking' | 'working' | 'slow' | 'unreachable'
 export interface ReachabilityResult {
   status: ReachabilityStatus;
   latencyMs?: number;
+  segmentMs?: number;
+  consecutiveOk?: number;
+  uptimePct?: number;
+  healthyLongtime?: boolean;
   checkedAt?: number;
   source?: 'browser' | 'server';
 }

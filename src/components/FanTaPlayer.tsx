@@ -263,6 +263,7 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
 
     const reportActualLatency = () => {
       if (reportedLatencyUrlRef.current === safeActiveUrl || streamLoadStartRef.current <= 0) return;
+      if (!video || video.videoWidth <= 0 || video.readyState < 2) return;
       reportedLatencyUrlRef.current = safeActiveUrl;
       const ms = Math.max(1, Math.round(performance.now() - streamLoadStartRef.current));
       onStreamLatencyReport?.(safeActiveUrl, ms);
@@ -286,6 +287,26 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
     };
 
     video.addEventListener('playing', onRealPlaybackStarted, { once: true });
+
+    // Frozen/black-screen watchdog: if video claims to play with 0x0 frames or stuck currentTime for 6s, auto-skip!
+    let lastCheckedTime = -1;
+    let stuckTicks = 0;
+    const stuckWatch = window.setInterval(() => {
+      if (!video || video.paused || handledFailure) return;
+      const noFrames = video.videoWidth === 0 || video.readyState < 2;
+      const frozenTime = lastCheckedTime >= 0 && Math.abs(video.currentTime - lastCheckedTime) < 0.05;
+      lastCheckedTime = video.currentTime;
+      if (noFrames || frozenTime) {
+        stuckTicks += 1;
+        if (noFrames && startedPlaying) setIsBuffering(true);
+        if (stuckTicks >= 3) {
+          handleFatalFailure('Channel stalled or has no video signal right now.', true);
+        }
+      } else {
+        stuckTicks = 0;
+        reportActualLatency();
+      }
+    }, 2200);
 
     const tryAutoplay = () => {
       video
@@ -471,6 +492,7 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
     }
 
     return () => {
+      window.clearInterval(stuckWatch);
       video.removeEventListener('playing', onRealPlaybackStarted);
       cleanupPlayers();
     };
@@ -840,10 +862,32 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
           />
         )}
 
-        {/* Buffering indicator */}
+        {/* Modern Broadcast Signal Waveform Loader (replaces plain spinning circle) */}
         {!isEmbed && isBuffering && !errorMsg && (
-          <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/30">
-            <div className="w-10 h-10 rounded-full border-2 border-white/25 border-t-[#F97316] animate-spin" />
+          <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center bg-[#080A0F]/72 backdrop-blur-[2px] gap-4 overflow-hidden">
+            <div className="flex items-end gap-1.5 h-10" aria-hidden="true">
+              {[0, 120, 240, 160, 40].map((delay, i) => (
+                <span
+                  key={i}
+                  className="fanta-signal-bar w-1.5 rounded-full bg-gradient-to-t from-[#EA580C] via-[#F97316] to-[#FDBA74] shadow-[0_0_12px_rgba(249,115,22,0.55)]"
+                  style={{
+                    height: i === 2 ? '38px' : i === 1 || i === 3 ? '28px' : '20px',
+                    animationDelay: `${delay}ms`,
+                  }}
+                />
+              ))}
+            </div>
+            <div className="text-center space-y-1 px-4">
+              <p className="font-display text-sm sm:text-base font-semibold text-white tracking-tight">
+                CH {String(channel.number).padStart(2, '0')} · {channel.name}
+              </p>
+              <p className="text-[11px] font-medium text-[#FDBA74] tracking-wide uppercase">
+                {usedBackup ? 'Switching to backup feed' : usedProxy ? 'Connecting via proxy' : 'Tuning live signal'}
+              </p>
+            </div>
+            <div className="w-44 h-0.5 rounded-full bg-white/10 overflow-hidden">
+              <div className="fanta-scan-sweep h-full w-1/2 rounded-full bg-gradient-to-r from-transparent via-[#F97316] to-transparent" />
+            </div>
           </div>
         )}
 
@@ -904,8 +948,8 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
               controlsVisible || !isPlaying ? 'opacity-100' : 'opacity-0 pointer-events-none'
             }`}
           >
-            {/* Seek Timeline (when seekable VOD / DVR) */}
-            {!isLive && duration > 0 && (
+            {/* Seek Timeline (only for seekable VOD files — hidden on live HLS/MPEG-TS TV) */}
+            {!isLive && channel.kind === 'video' && duration > 90 && (
               <div className="mb-2.5 flex items-center gap-2.5">
                 <span className="font-mono text-[11px] text-slate-200 tabular-nums shrink-0">
                   {formatTime(currentTime)}
@@ -1098,7 +1142,8 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
                 <>
                   <span aria-hidden="true">·</span>
                   <span className="text-emerald-400 font-medium tabular-nums">
-                    Online{reachability.latencyMs ? ` · ${reachability.latencyMs} ms` : ''}
+                    {reachability.healthyLongtime ? 'Healthy' : 'Online'}
+                    {reachability.latencyMs ? ` · ${reachability.latencyMs} ms` : ''}
                   </span>
                 </>
               )}
@@ -1106,7 +1151,7 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
                 <>
                   <span aria-hidden="true">·</span>
                   <span className="text-amber-400 font-medium tabular-nums">
-                    Slow{reachability.latencyMs ? ` · ${reachability.latencyMs} ms` : ''}
+                    Delayed{reachability.latencyMs ? ` · ${reachability.latencyMs} ms` : ''}
                   </span>
                 </>
               )}
