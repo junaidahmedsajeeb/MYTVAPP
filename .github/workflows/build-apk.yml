@@ -1,0 +1,49 @@
+name: Build FanTa Auto-Update APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      server_url:
+        description: 'Live FanTa Server URL (e.g. http://172.10.10.30:3000)'
+        required: false
+        default: 'http://172.10.10.30:3000'
+  push:
+    branches: ['main']
+    paths:
+      - 'android-app/**'
+      - '.github/workflows/build-apk.yml'
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: android-app
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Build Auto-Update Android & TV APK
+        env:
+          FANTA_SERVER_URL: ${{ github.event.inputs.server_url || 'http://172.10.10.30:3000' }}
+        run: gradle assembleDebug -PfantaServerUrl="$FANTA_SERVER_URL" --no-daemon
+
+      - name: Upload FanTa APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: FanTa-AutoUpdate-APK
+          path: android-app/app/build/outputs/apk/debug/app-debug.apk

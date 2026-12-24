@@ -1,0 +1,45 @@
+plugins {
+    id 'com.android.application'
+}
+
+def fantaServerUrl = project.hasProperty('fantaServerUrl')
+        ? project.property('fantaServerUrl').toString()
+        : 'http://172.10.10.30:3000'
+
+android {
+    namespace 'com.fanta.bdixtv'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId "com.fanta.bdixtv"
+        minSdk 21
+        targetSdk 34
+        versionCode 1
+        versionName "1.0.0"
+        buildConfigField "String", "SERVER_URL", "\"${fantaServerUrl}\""
+    }
+
+    buildFeatures {
+        buildConfig true
+    }
+
+    buildTypes {
+        debug {
+            minifyEnabled false
+        }
+        release {
+            minifyEnabled false
+            shrinkResources false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    implementation 'androidx.appcompat:appcompat:1.7.0'
+    implementation 'androidx.swiperefreshlayout:swiperefreshlayout:1.1.0'
+}

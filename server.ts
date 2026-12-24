@@ -1,3 +1,4 @@
+import { execFile } from 'child_process';
 import crypto from 'crypto';
 import dotenv from 'dotenv';
 import express from 'express';
@@ -863,12 +864,12 @@ async function startServer() {
       ensurePosterCacheDir();
       if (fs.existsSync(dataPath) && fs.existsSync(metaPath)) {
         const stat = fs.statSync(dataPath);
-        if (stat.size > 0 && Date.now() - stat.mtimeMs < 7 * 24 * 60 * 60 * 1000) {
+        if (stat.size > 0 && Date.now() - stat.mtimeMs < 30 * 24 * 60 * 60 * 1000) {
           const cachedType = fs.readFileSync(metaPath, 'utf8').trim() || 'image/jpeg';
           const buf = fs.readFileSync(dataPath);
           setPosterMemCache(hash, { buf, ctype: cachedType });
           res.setHeader('Content-Type', cachedType);
-          res.setHeader('Cache-Control', 'public, max-age=604800, immutable');
+          res.setHeader('Cache-Control', 'public, max-age=2592000, immutable');
           res.send(buf);
           return;
         }
@@ -1048,11 +1049,12 @@ async function startServer() {
 
       if (ctype) res.setHeader('Content-Type', ctype);
       const contentLen = upstream.headers.get('content-length');
-      if (contentLen) res.setHeader('Content-Length', contentLen);
+      if (contentLen && !upstream.headers.get('content-encoding')) {
+        res.setHeader('Content-Length', contentLen);
+      }
       const contentRange = upstream.headers.get('content-range');
       if (contentRange) res.setHeader('Content-Range', contentRange);
       res.status(upstream.status);
-      if (typeof res.flushHeaders === 'function') res.flushHeaders();
 
       if (upstream.body) {
         const nodeStream = Readable.fromWeb(upstream.body as Parameters<typeof Readable.fromWeb>[0]);
@@ -1069,6 +1071,192 @@ async function startServer() {
       clearTimeout(timer);
       if (!res.headersSent) res.status(502).send('Stream unreachable');
       else res.end();
+    }
+  });
+
+  // Persistent Live TV snapshot storage (saved once to disk — no repeated live checks needed)
+  const TV_SNAPSHOT_DIR = path.resolve(DATA_DIR, 'tv-snapshots');
+  const TV_SNAPSHOT_TTL_MS = 6 * 60 * 60 * 1000;
+  const ensureTvSnapshotDir = () => {
+    if (!fs.existsSync(TV_SNAPSHOT_DIR)) {
+      fs.mkdirSync(TV_SNAPSHOT_DIR, { recursive: true });
+    }
+  };
+  const safeChannelIdSlug = (raw: string): string => raw.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 80);
+
+  let ffmpegAvailable: boolean | null = null;
+  let tvSnapshotJobRunning = false;
+  const checkFfmpegAvailable = (): Promise<boolean> => {
+    if (ffmpegAvailable !== null) return Promise.resolve(ffmpegAvailable);
+    return new Promise((resolve) => {
+      execFile('ffmpeg', ['-version'], { timeout: 2000 }, (err) => {
+        ffmpegAvailable = !err;
+        resolve(ffmpegAvailable);
+      });
+    });
+  };
+
+  async function captureTvSnapshotWithFfmpeg(channel: TVChannel): Promise<boolean> {
+    if (!(await checkFfmpegAvailable())) return false;
+    const allowPrivate = process.env.ALLOW_BDIX_SCRAPE === 'true';
+    const streamUrl = normalizeStreamUrl(channel.streamUrl);
+    if (!isSafeHttpUrl(streamUrl)) return false;
+    try {
+      const parsed = new URL(streamUrl);
+      if (!allowPrivate && isPrivateOrLocalHostname(parsed.hostname)) return false;
+    } catch {
+      return false;
+    }
+    const slug = safeChannelIdSlug(channel.id);
+    if (!slug) return false;
+    ensureTvSnapshotDir();
+    const outPath = path.resolve(TV_SNAPSHOT_DIR, `${slug}.jpg`);
+    if (!outPath.startsWith(TV_SNAPSHOT_DIR + path.sep)) return false;
+    const tmpPath = path.resolve(TV_SNAPSHOT_DIR, `${slug}.${process.pid}.tmp.jpg`);
+
+    return new Promise((resolve) => {
+      execFile(
+        'ffmpeg',
+        [
+          '-y',
+          '-loglevel',
+          'error',
+          '-rw_timeout',
+          '4000000',
+          '-i',
+          streamUrl,
+          '-frames:v',
+          '1',
+          '-vf',
+          'scale=320:180:force_original_aspect_ratio=increase,crop=320:180',
+          '-q:v',
+          '5',
+          tmpPath,
+        ],
+        { timeout: 7000 },
+        (err) => {
+          if (err || !fs.existsSync(tmpPath)) {
+            try {
+              if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+            } catch {
+              // ignore
+            }
+            resolve(false);
+            return;
+          }
+          try {
+            const stat = fs.statSync(tmpPath);
+            if (stat.size > 1024 && stat.size < 300 * 1024) {
+              fs.renameSync(tmpPath, outPath);
+              resolve(true);
+            } else {
+              fs.unlinkSync(tmpPath);
+              resolve(false);
+            }
+          } catch {
+            resolve(false);
+          }
+        }
+      );
+    });
+  }
+
+  async function refreshTvSnapshotsInBackground(): Promise<void> {
+    if (tvSnapshotJobRunning) return;
+    if (!(await checkFfmpegAvailable())) return;
+    tvSnapshotJobRunning = true;
+    try {
+      ensureTvSnapshotDir();
+      const now = Date.now();
+      const onlineChannels = db.channels.filter((c) => {
+        if (!c.isActive || c.kind === 'embed') return false;
+        const st = serverReachability[c.streamUrl]?.status;
+        if (st !== 'working' && st !== 'slow') return false;
+        const slug = safeChannelIdSlug(c.id);
+        if (!slug) return false;
+        const snapPath = path.resolve(TV_SNAPSHOT_DIR, `${slug}.jpg`);
+        if (fs.existsSync(snapPath)) {
+          try {
+            if (now - fs.statSync(snapPath).mtimeMs < TV_SNAPSHOT_TTL_MS) return false;
+          } catch {
+            // re-capture
+          }
+        }
+        return true;
+      });
+      // Capture sequentially / low impact (max 12 per pass) so streaming CPU stays near 0%
+      for (const ch of onlineChannels.slice(0, 12)) {
+        await captureTvSnapshotWithFfmpeg(ch);
+      }
+    } finally {
+      tvSnapshotJobRunning = false;
+    }
+  }
+
+  app.get('/api/tv/snapshot/:channelId', (req, res) => {
+    const slug = safeChannelIdSlug(String(req.params.channelId || ''));
+    if (!slug) {
+      res.status(400).end();
+      return;
+    }
+    const snapPath = path.resolve(TV_SNAPSHOT_DIR, `${slug}.jpg`);
+    if (!snapPath.startsWith(TV_SNAPSHOT_DIR + path.sep) || !fs.existsSync(snapPath)) {
+      res.status(404).end();
+      return;
+    }
+    res.setHeader('Content-Type', 'image/jpeg');
+    res.setHeader('Cache-Control', 'public, max-age=21600');
+    res.sendFile(snapPath);
+  });
+
+  app.post('/api/tv/snapshot/:channelId', (req, res) => {
+    const slug = safeChannelIdSlug(String(req.params.channelId || ''));
+    if (!slug || !db.channels.some((c) => safeChannelIdSlug(c.id) === slug && c.isActive)) {
+      res.status(404).json({ ok: false });
+      return;
+    }
+    const dataUrl = typeof req.body?.imageDataUrl === 'string' ? req.body.imageDataUrl : '';
+    const match = dataUrl.match(/^data:image\/(jpeg|jpg);base64,([A-Za-z0-9+/=]+)$/);
+    if (!match) {
+      res.status(400).json({ ok: false });
+      return;
+    }
+    const buf = Buffer.from(match[2], 'base64');
+    if (buf.length < 800 || buf.length > 260 * 1024) {
+      res.status(400).json({ ok: false });
+      return;
+    }
+    ensureTvSnapshotDir();
+    const outPath = path.resolve(TV_SNAPSHOT_DIR, `${slug}.jpg`);
+    if (!outPath.startsWith(TV_SNAPSHOT_DIR + path.sep)) {
+      res.status(400).json({ ok: false });
+      return;
+    }
+    // Only overwrite if snapshot is missing or older than 1 hour
+    try {
+      if (fs.existsSync(outPath) && Date.now() - fs.statSync(outPath).mtimeMs < 60 * 60 * 1000) {
+        res.json({ ok: true, skipped: true });
+        return;
+      }
+      fs.writeFileSync(outPath, buf);
+      res.json({ ok: true, saved: true });
+    } catch {
+      res.status(500).json({ ok: false });
+    }
+  });
+
+  // Expose list of channels that already have a saved snapshot so UI doesn't spam 404 requests
+  app.get('/api/tv/snapshots', (_req, res) => {
+    try {
+      ensureTvSnapshotDir();
+      const files = fs.readdirSync(TV_SNAPSHOT_DIR);
+      const ids = files
+        .filter((f) => f.endsWith('.jpg'))
+        .map((f) => f.slice(0, -4));
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ ids });
+    } catch {
+      res.json({ ids: [] });
     }
   });
 
@@ -2575,7 +2763,7 @@ async function startServer() {
       void refreshLiveCatalog(true);
     }, 1000);
     setTimeout(() => {
-      void refreshServerReachability();
+      void refreshServerReachability().then(() => refreshTvSnapshotsInBackground());
     }, 1500);
     if ((process.env.STC_PANEL_API_KEY || '').trim()) {
       setTimeout(() => {
@@ -2586,7 +2774,7 @@ async function startServer() {
 
   // Refresh server-side reachability cache every 3 minutes in background (zero browser lag)
   setInterval(() => {
-    void refreshServerReachability();
+    void refreshServerReachability().then(() => refreshTvSnapshotsInBackground());
   }, 3 * 60 * 1000);
 
   // Optional automatic periodic public M3U & STC Panel refresh (every 6 hours)

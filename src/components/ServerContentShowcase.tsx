@@ -100,17 +100,8 @@ const PosterCard: React.FC<PosterCardProps> = ({
     if (img && img.complete && img.naturalWidth > 0) {
       setImgLoaded(true);
       onLoaded?.(item.id);
-      return;
     }
-    const timer = window.setTimeout(() => {
-      const el = imgRef.current;
-      if (!el || !el.complete || el.naturalWidth === 0) {
-        setImgFailed(true);
-        onBroken?.(item.id);
-      }
-    }, 8000);
-    return () => window.clearTimeout(timer);
-  }, [item.id, item.posterUrl, onLoaded, onBroken]);
+  }, [item.id, item.posterUrl, onLoaded]);
 
   if (!isValidPosterSrc(item.posterUrl) || imgFailed) {
     return null;
@@ -272,7 +263,7 @@ const PosterShelfRow: React.FC<PosterShelfRowProps> = ({
               <PosterCard
                 item={item}
                 idx={idx}
-                eager={isFirstShelf && idx < 4}
+                eager={isFirstShelf && idx < 6}
                 onSelect={onSelectCard}
                 onLoaded={onLoaded}
                 onBroken={onBroken}

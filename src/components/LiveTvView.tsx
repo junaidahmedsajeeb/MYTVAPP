@@ -1,5 +1,5 @@
 import { ExternalLink, Heart, Play, RefreshCw, Search } from 'lucide-react';
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { DEFAULT_FEATURES, DEFAULT_HOME_SECTIONS } from '../data/seedData.ts';
 import type {
   AppSettings,
@@ -137,6 +137,31 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
   }, [settings.homeSections]);
   const [selectedCategory, setSelectedCategory] = useState<'All' | 'Working' | ChannelCategory>('All');
   const [searchQuery, setSearchQuery] = useState('');
+  const [snapshotIds, setSnapshotIds] = useState<Set<string>>(new Set());
+
+  useEffect(() => {
+    let active = true;
+    const loadSnapshots = async () => {
+      try {
+        const res = await fetch('/api/tv/snapshots', { cache: 'no-store' });
+        if (!res.ok) return;
+        const data = (await res.json()) as { ids?: string[] };
+        if (active && Array.isArray(data.ids)) {
+          setSnapshotIds(new Set(data.ids));
+        }
+      } catch {
+        // ignore
+      }
+    };
+    void loadSnapshots();
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void loadSnapshots();
+    }, 60_000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, []);
 
   const filteredChannels = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -289,10 +314,19 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
                       }`}
                     >
                       <div
-                        className="w-10 h-10 rounded-lg flex items-center justify-center font-display text-xs font-bold text-white shrink-0 border border-white/10"
+                        className="relative w-12 h-10 rounded-lg overflow-hidden flex items-center justify-center font-display text-xs font-bold text-white shrink-0 border border-white/10"
                         style={{ backgroundColor: `${ch.accentHex || '#F97316'}36` }}
                       >
-                        {ch.logoText || ch.name.slice(0, 2).toUpperCase()}
+                        {snapshotIds.has(ch.id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 80)) ? (
+                          <img
+                            src={`/api/tv/snapshot/${encodeURIComponent(ch.id)}`}
+                            alt={ch.name}
+                            loading="lazy"
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          ch.logoText || ch.name.slice(0, 2).toUpperCase()
+                        )}
                       </div>
                       <div className="min-w-0 flex-1">
                         <p
@@ -412,10 +446,19 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
                         className="w-full text-left flex items-start gap-3.5"
                       >
                         <div
-                          className="w-12 h-12 rounded-xl flex items-center justify-center font-display text-sm font-bold text-white shrink-0 border border-white/12"
+                          className="relative w-14 h-12 rounded-xl overflow-hidden flex items-center justify-center font-display text-sm font-bold text-white shrink-0 border border-white/12"
                           style={{ backgroundColor: `${ch.accentHex || '#F97316'}36` }}
                         >
-                          {ch.logoText || ch.name.slice(0, 2).toUpperCase()}
+                          {snapshotIds.has(ch.id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 80)) ? (
+                            <img
+                              src={`/api/tv/snapshot/${encodeURIComponent(ch.id)}`}
+                              alt={ch.name}
+                              loading="lazy"
+                              className="w-full h-full object-cover"
+                            />
+                          ) : (
+                            ch.logoText || ch.name.slice(0, 2).toUpperCase()
+                          )}
                         </div>
                         <div className="min-w-0 flex-1 space-y-1">
                           <div className="flex items-center justify-between gap-2">

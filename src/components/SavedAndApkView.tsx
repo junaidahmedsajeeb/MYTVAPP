@@ -22,26 +22,33 @@ interface SavedAndApkViewProps {
   apkRelease: ApkReleaseConfig;
 }
 
-const GITHUB_WORKFLOW_SNIPPET = `name: Build FanTa Android & TV APK
+const GITHUB_WORKFLOW_SNIPPET = `name: Build FanTa Auto-Update APK
 on:
   workflow_dispatch:
-  push:
-    tags: ['v*']
+    inputs:
+      server_url:
+        default: 'http://172.10.10.30:3000'
 jobs:
   build-apk:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: android-app
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
           java-version: '17'
-      - name: Build Debug/Release APK
-        run: ./gradlew assembleRelease
+      - uses: android-actions/setup-android@v3
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - run: gradle assembleDebug -PfantaServerUrl="\${{ github.event.inputs.server_url || 'http://172.10.10.30:3000' }}" --no-daemon
       - uses: actions/upload-artifact@v4
         with:
-          name: FanTa-APK
-          path: app/build/outputs/apk/release/*.apk`;
+          name: FanTa-AutoUpdate-APK
+          path: android-app/app/build/outputs/apk/debug/app-debug.apk`;
 
 export const SavedAndApkView: React.FC<SavedAndApkViewProps> = ({
   channels,
