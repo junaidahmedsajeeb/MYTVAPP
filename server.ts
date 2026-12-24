@@ -308,9 +308,74 @@ function guessChannelCategory(groupTitle: string, name: string): ChannelCategory
   return 'International';
 }
 
+function normalizeStreamUrl(raw: string): string {
+  return raw.trim().replace(/^tshttp:\/\//i, 'http://').replace(/^tshttps:\/\//i, 'https://');
+}
+
 function parseM3uPlaylist(m3uText: string, sourceLabel: string): Omit<TVChannel, 'id' | 'number'>[] {
-  const lines = m3uText.split(/\r?\n/);
   const parsed: Omit<TVChannel, 'id' | 'number'>[] = [];
+  const makeInitials = (name: string) =>
+    name
+      .replace(/[^a-zA-Z0-9 ]/g, '')
+      .split(/\s+/)
+      .slice(0, 2)
+      .map((w) => w[0]?.toUpperCase() || '')
+      .join('')
+      .slice(0, 3) || 'TV';
+
+  const pushEntry = (name: string, group: string, rawUrl: string, backup?: string) => {
+    const cleanUrl = normalizeStreamUrl(rawUrl);
+    if (!isSafeHttpUrl(cleanUrl)) return;
+    const cleanBackup = backup ? normalizeStreamUrl(backup) : undefined;
+    const lower = cleanUrl.toLowerCase();
+    const isRawTs = lower.endsWith('.ts') || lower.includes('/mpegts') || /^tshttps?:\/\//i.test(rawUrl.trim());
+    const kind: StreamKind = lower.includes('.m3u8')
+      ? 'hls'
+      : lower.match(/\.(mp4|webm|mkv|mov)(\?|$)/)
+        ? 'video'
+        : isRawTs
+          ? 'video'
+          : 'hls';
+    const finalName = name.trim() || new URL(cleanUrl).hostname;
+    parsed.push({
+      name: finalName.slice(0, 64),
+      category: guessChannelCategory(group, finalName),
+      streamUrl: cleanUrl,
+      ...(cleanBackup && isSafeHttpUrl(cleanBackup) ? { backupUrl: cleanBackup } : {}),
+      kind,
+      quality: finalName.toLowerCase().includes('fhd') || finalName.toLowerCase().includes('1080') ? 'FHD' : 'HD',
+      language:
+        group.toLowerCase().includes('bangla') ||
+        group.toLowerCase().includes('bd') ||
+        /bangla|somoy|jamuna|ekattor|btv|atn|dbc|channel i|deepto|nagorik|duronto|jalsha/i.test(finalName)
+          ? 'Bangla'
+          : 'Multi',
+      sourceName: sourceLabel.slice(0, 40),
+      isActive: true,
+      logoText: makeInitials(finalName),
+      accentHex: '#F97316',
+      description: `Imported from ${sourceLabel}.`,
+    });
+  };
+
+  // Support Flussonic config blocks: stream <id> { input ...; title "..."; }
+  if (/^\s*stream\s+\S+\s*\{/m.test(m3uText)) {
+    const blockRegex = /stream\s+([^\s{]+)\s*\{([\s\S]*?)\}/gi;
+    let m: RegExpExecArray | null;
+    while ((m = blockRegex.exec(m3uText)) !== null && parsed.length < 500) {
+      const streamKey = m[1].trim();
+      const body = m[2];
+      const inputs = Array.from(body.matchAll(/input\s+((?:ts)?https?:\/\/[^\s;]+)/gi)).map((x) => x[1].trim());
+      if (inputs.length === 0) continue;
+      const titleMatch = body.match(/title\s+(?:"([^"]+)"|'([^']+)'|([^\s;]+))/i);
+      const title = (titleMatch?.[1] || titleMatch?.[2] || titleMatch?.[3] || `Channel ${streamKey}`).trim();
+      pushEntry(title, '', inputs[0], inputs[1]);
+    }
+    if (parsed.length > 0) return parsed;
+  }
+
+  // Standard M3U / M3U8 or plain URL list (also supports tshttp://)
+  const lines = m3uText.split(/\r?\n/);
   let pendingName = '';
   let pendingGroup = '';
 
@@ -322,35 +387,12 @@ function parseM3uPlaylist(m3uText: string, sourceLabel: string): Omit<TVChannel,
       pendingGroup = groupMatch ? groupMatch[1].trim() : '';
       const commaIdx = line.lastIndexOf(',');
       pendingName = commaIdx >= 0 ? line.slice(commaIdx + 1).trim() : '';
-    } else if (!line.startsWith('#') && isSafeHttpUrl(line)) {
-      const lower = line.toLowerCase();
-      const kind: StreamKind = lower.includes('.m3u8')
-        ? 'hls'
-        : lower.match(/\.(mp4|webm|mkv|mov)(\?|$)/)
-          ? 'video'
-          : 'hls';
-      const finalName = pendingName || new URL(line).hostname;
-      const initials = finalName
-        .replace(/[^a-zA-Z0-9 ]/g, '')
-        .split(/\s+/)
-        .slice(0, 2)
-        .map((w) => w[0]?.toUpperCase() || '')
-        .join('')
-        .slice(0, 3) || 'TV';
-
-      parsed.push({
-        name: finalName.slice(0, 64),
-        category: guessChannelCategory(pendingGroup, finalName),
-        streamUrl: line,
-        kind,
-        quality: finalName.toLowerCase().includes('fhd') || finalName.toLowerCase().includes('1080') ? 'FHD' : 'HD',
-        language: pendingGroup.toLowerCase().includes('bangla') || pendingGroup.toLowerCase().includes('bd') ? 'Bangla' : 'Multi',
-        sourceName: sourceLabel.slice(0, 40),
-        isActive: true,
-        logoText: initials,
-        accentHex: '#F97316',
-        description: `Imported from ${sourceLabel}.`,
-      });
+      continue;
+    }
+    if (line.startsWith('#')) continue;
+    const normalized = normalizeStreamUrl(line);
+    if (isSafeHttpUrl(normalized)) {
+      pushEntry(pendingName, pendingGroup, line);
       pendingName = '';
       pendingGroup = '';
       if (parsed.length >= 500) break;
@@ -420,72 +462,131 @@ async function startServer() {
   let serverReachability: Record<string, ServerReachabilityEntry> = {};
   let serverReachabilityRunning = false;
 
+  async function probeRealStreamUrl(rawUrl: string, allowPrivate: boolean): Promise<ServerReachabilityEntry> {
+    const cleanUrl = normalizeStreamUrl(rawUrl);
+    if (!isSafeHttpUrl(cleanUrl)) {
+      return { status: 'unreachable', checkedAt: Date.now(), source: 'server' };
+    }
+    let parsed: URL;
+    try {
+      parsed = new URL(cleanUrl);
+    } catch {
+      return { status: 'unreachable', checkedAt: Date.now(), source: 'server' };
+    }
+    if (!allowPrivate && isPrivateOrLocalHostname(parsed.hostname)) {
+      return { status: 'unreachable', checkedAt: Date.now(), source: 'server' };
+    }
+
+    const start = Date.now();
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 2800);
+    try {
+      const resp = await fetch(parsed.toString(), {
+        method: 'GET',
+        redirect: 'follow',
+        signal: controller.signal,
+        headers: { 'User-Agent': 'Mozilla/5.0 FanTaHealthCheck/1.0' },
+      });
+      if (!resp.ok) {
+        return { status: 'unreachable', checkedAt: Date.now(), source: 'server' };
+      }
+      const ctype = (resp.headers.get('content-type') || '').toLowerCase();
+      const lowerPath = parsed.pathname.toLowerCase();
+      const looksLikePlaylist =
+        ctype.includes('mpegurl') || ctype.includes('x-mpegurl') || lowerPath.endsWith('.m3u8');
+
+      if (looksLikePlaylist) {
+        const text = (await resp.text()).slice(0, 512);
+        if (!text.includes('#EXTM3U')) {
+          return { status: 'unreachable', checkedAt: Date.now(), source: 'server' };
+        }
+      } else if (resp.body) {
+        // Verify at least 1 real chunk of stream/video bytes arrives, then abort cleanly
+        const reader = resp.body.getReader();
+        const chunk = await reader.read();
+        await reader.cancel().catch(() => {});
+        if (chunk.done || !chunk.value || chunk.value.byteLength === 0) {
+          return { status: 'unreachable', checkedAt: Date.now(), source: 'server' };
+        }
+      }
+      const latencyMs = Math.max(1, Date.now() - start);
+      return {
+        status: latencyMs > 1600 ? 'slow' : 'working',
+        latencyMs,
+        checkedAt: Date.now(),
+        source: 'server',
+      };
+    } catch {
+      return { status: 'unreachable', checkedAt: Date.now(), source: 'server' };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   async function refreshServerReachability(): Promise<void> {
     if (serverReachabilityRunning) return;
     serverReachabilityRunning = true;
     try {
       const allowPrivate = process.env.ALLOW_BDIX_SCRAPE === 'true';
-      const allUrls = [
-        ...db.sites.filter((s) => s.isActive).map((s) => s.url),
-        ...db.channels.filter((c) => c.isActive).map((c) => c.streamUrl),
-      ].filter(isSafeHttpUrl);
+      const channelUrls = Array.from(
+        new Set(db.channels.filter((c) => c.isActive).map((c) => c.streamUrl).filter(isSafeHttpUrl))
+      );
 
-      // Deduplicate by origin so all 41 Flussonic channels share ONE fast probe
-      const byOrigin = new Map<string, string[]>();
-      for (const u of allUrls) {
+      // Probe every active TV channel individually so Working/Offline status is 100% REAL
+      const next: Record<string, ServerReachabilityEntry> = {};
+      const chQueue = [...channelUrls];
+      const chWorkers = Array.from({ length: Math.min(4, chQueue.length) }, async () => {
+        while (chQueue.length > 0) {
+          const url = chQueue.shift();
+          if (!url) break;
+          next[url] = await probeRealStreamUrl(url, allowPrivate);
+        }
+      });
+
+      // Probe FTP sites by origin (quick check)
+      const siteByOrigin = new Map<string, string[]>();
+      for (const s of db.sites) {
+        if (!s.isActive || !isSafeHttpUrl(s.url)) continue;
         try {
-          const parsed = new URL(u);
+          const parsed = new URL(s.url);
           if (!allowPrivate && isPrivateOrLocalHostname(parsed.hostname)) continue;
-          const origin = parsed.origin;
-          const list = byOrigin.get(origin) || [];
-          list.push(u);
-          byOrigin.set(origin, list);
+          const list = siteByOrigin.get(parsed.origin) || [];
+          list.push(s.url);
+          siteByOrigin.set(parsed.origin, list);
         } catch {
           // ignore
         }
       }
-
-      const entries = Array.from(byOrigin.entries());
-      const next: Record<string, ServerReachabilityEntry> = { ...serverReachability };
-      const workers = Array.from({ length: Math.min(4, entries.length) }, async () => {
-        while (entries.length > 0) {
-          const pair = entries.shift();
-          if (!pair) break;
-          const [, urls] = pair;
-          const sampleUrl = urls[0];
+      const siteEntries = Array.from(siteByOrigin.values());
+      const siteWorkers = Array.from({ length: Math.min(3, siteEntries.length) }, async () => {
+        while (siteEntries.length > 0) {
+          const urls = siteEntries.shift();
+          if (!urls) break;
           const start = Date.now();
           const controller = new AbortController();
           const timer = setTimeout(() => controller.abort(), 3000);
           let entry: ServerReachabilityEntry;
           try {
-            await fetch(sampleUrl, {
+            const resp = await fetch(urls[0], {
               method: 'GET',
               redirect: 'follow',
               signal: controller.signal,
               headers: { 'User-Agent': 'Mozilla/5.0 FanTaHealthCheck/1.0' },
             });
             const latencyMs = Math.max(1, Date.now() - start);
-            entry = {
-              status: latencyMs > 1200 ? 'slow' : 'working',
-              latencyMs,
-              checkedAt: Date.now(),
-              source: 'server',
-            };
+            entry = resp.ok
+              ? { status: latencyMs > 1500 ? 'slow' : 'working', latencyMs, checkedAt: Date.now(), source: 'server' }
+              : { status: 'unreachable', checkedAt: Date.now(), source: 'server' };
           } catch {
-            entry = {
-              status: 'unreachable',
-              checkedAt: Date.now(),
-              source: 'server',
-            };
+            entry = { status: 'unreachable', checkedAt: Date.now(), source: 'server' };
           } finally {
             clearTimeout(timer);
           }
-          for (const u of urls) {
-            next[u] = entry;
-          }
+          for (const u of urls) next[u] = entry;
         }
       });
-      await Promise.all(workers);
+
+      await Promise.all([...chWorkers, ...siteWorkers]);
       serverReachability = next;
     } finally {
       serverReachabilityRunning = false;
@@ -836,10 +937,11 @@ async function startServer() {
     return isAllowedPosterHost(hostname);
   };
 
-  // CORS-free allowlisted HLS proxy for Flussonic & registered TV streams.
-  // Rewrites .m3u8 playlist URLs and streams .ts/.m4s segments directly with zero lag.
+  // CORS-free allowlisted HLS / MPEG-TS proxy for Flussonic & registered TV streams.
+  // Fails fast (5s timeout) so dead streams never block browser HTTP connections.
   app.get('/api/tv/proxy', async (req, res) => {
-    const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+    const rawInput = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+    const rawUrl = normalizeStreamUrl(rawInput);
     if (!rawUrl || !isSafeHttpUrl(rawUrl)) {
       res.status(400).send('Invalid stream URL');
       return;
@@ -862,7 +964,7 @@ async function startServer() {
     }
 
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 15000);
+    const timer = setTimeout(() => controller.abort(), 5000);
     req.on('close', () => {
       if (!res.writableEnded) controller.abort();
     });
@@ -883,16 +985,21 @@ async function startServer() {
       }
 
       const ctype = (upstream.headers.get('content-type') || '').toLowerCase();
+      const lowerPath = parsed.pathname.toLowerCase();
       const isPlaylist =
         ctype.includes('mpegurl') ||
         ctype.includes('x-mpegurl') ||
-        parsed.pathname.toLowerCase().endsWith('.m3u8');
+        lowerPath.endsWith('.m3u8');
 
       res.setHeader('Access-Control-Allow-Origin', '*');
       res.setHeader('Cache-Control', 'no-store');
 
       if (isPlaylist) {
         const text = await upstream.text();
+        if (!text.includes('#EXTM3U')) {
+          res.status(502).send('Invalid HLS playlist');
+          return;
+        }
         const finalBase = upstream.url || parsed.toString();
         const rewritten = text
           .split(/\r?\n/)
@@ -1150,7 +1257,15 @@ async function startServer() {
 
       const titleCandidate = (rawText.length >= 3 ? rawText : altMatch?.[1] || '').trim();
       if (!titleCandidate || titleCandidate.length < 3 || titleCandidate.length > 90) continue;
-      if (/^(home|login|register|contact|about|menu|search|privacy|terms|view all|parent directory|name|last modified|size|description|movies|series|next|prev|previous|page \d+|circleftp\.net)$/i.test(titleCandidate)) {
+      if (
+        /^(home|login|register|contact|about|menu|search|privacy|terms|view all|parent directory|name|last modified|size|description|movies|series|next|prev|previous|page \d+|circleftp\.net|logo|main|new|live|old|ftp|tv|server \d+|advertisement)$/i.test(
+          titleCandidate
+        ) ||
+        /\b(new server fast searching|hd server hd movies only|advertisement|sponsored)\b/i.test(
+          titleCandidate
+        ) ||
+        /\/image\/(circle|main|logo|new|hd|ads-?image)\b/i.test(posterUrl)
+      ) {
         continue;
       }
 

@@ -1,4 +1,5 @@
 import Hls from 'hls.js';
+import mpegts from 'mpegts.js';
 import {
   ChevronLeft,
   ChevronRight,
@@ -34,6 +35,7 @@ interface FanTaPlayerProps {
   onToggleFavorite: (id: string) => void;
   defaultZoom?: 'fit' | 'cover' | 'zoom125' | 'zoom150';
   onStreamErrorReport?: (url: string) => void;
+  onAutoNextOffline?: (failedChannelId: string) => void;
 }
 
 const ZOOM_OPTIONS: { id: ZoomMode; label: string }[] = [
@@ -68,10 +70,13 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
   onToggleFavorite,
   defaultZoom = 'fit',
   onStreamErrorReport,
+  onAutoNextOffline,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const hlsRef = useRef<Hls | null>(null);
+  const mpegtsRef = useRef<mpegts.Player | null>(null);
+  const stallTimerRef = useRef<number | null>(null);
   const hideTimerRef = useRef<number | null>(null);
   const touchStartRef = useRef<{ x: number; y: number; time: number } | null>(null);
   const lastTapRef = useRef<{ side: 'left' | 'right'; time: number } | null>(null);
@@ -146,22 +151,69 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
     setIframeKey((k) => k + 1);
   }, [channel?.id]);
 
-  // Attach HLS / direct video stream
+  // Attach HLS / MPEG-TS / direct video stream with instant offline detection & auto-skip
   useEffect(() => {
     const video = videoRef.current;
     if (!channel || isEmbed || mode === 'hidden' || !video || !safeActiveUrl) {
       return;
     }
 
-    if (hlsRef.current) {
-      hlsRef.current.destroy();
-      hlsRef.current = null;
-    }
+    const cleanupPlayers = () => {
+      if (stallTimerRef.current) {
+        window.clearTimeout(stallTimerRef.current);
+        stallTimerRef.current = null;
+      }
+      if (hlsRef.current) {
+        hlsRef.current.destroy();
+        hlsRef.current = null;
+      }
+      if (mpegtsRef.current) {
+        try {
+          mpegtsRef.current.pause();
+          mpegtsRef.current.unload();
+          mpegtsRef.current.detachMediaElement();
+          mpegtsRef.current.destroy();
+        } catch {
+          // ignore
+        }
+        mpegtsRef.current = null;
+      }
+    };
+    cleanupPlayers();
 
     setErrorMsg(null);
     setIsBuffering(true);
+    let handledFailure = false;
+    let startedPlaying = false;
+
+    const tryAutoplay = () => {
+      if (stallTimerRef.current) {
+        window.clearTimeout(stallTimerRef.current);
+        stallTimerRef.current = null;
+      }
+      startedPlaying = true;
+      setIsBuffering(false);
+      video
+        .play()
+        .then(() => setIsPlaying(true))
+        .catch(() => {
+          // Retry muted autoplay so online live TV starts immediately under browser policies
+          video.muted = true;
+          setIsMuted(true);
+          video
+            .play()
+            .then(() => setIsPlaying(true))
+            .catch(() => setIsPlaying(false));
+        });
+    };
 
     const handleFatalFailure = (reason: string) => {
+      if (handledFailure) return;
+      handledFailure = true;
+      if (stallTimerRef.current) {
+        window.clearTimeout(stallTimerRef.current);
+        stallTimerRef.current = null;
+      }
       if (!usedProxy && !isCrossOriginFlussonic) {
         setUsedProxy(true);
         showFeedback('Trying proxy stream...');
@@ -177,87 +229,125 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
       setIsPlaying(false);
       setErrorMsg(reason);
       onStreamErrorReport?.(safeActiveUrl);
+      if (onAutoNextOffline) {
+        showFeedback('Offline — switching to next channel');
+        window.setTimeout(() => {
+          onAutoNextOffline(channel.id);
+        }, 650);
+      }
     };
 
+    // Fast stall guard: if no manifest/frame arrives within 6s, treat as offline & auto-skip
+    stallTimerRef.current = window.setTimeout(() => {
+      if (!startedPlaying) {
+        handleFatalFailure('Channel did not respond in time (offline or unreachable).');
+      }
+    }, 6000);
+
     const lowerRaw = safeActiveUrl.toLowerCase();
-    const isRawMpegTs = lowerRaw.includes('/mpegts') || lowerRaw.endsWith('.ts');
+    const isRawMpegTs =
+      lowerRaw.includes('/mpegts') ||
+      lowerRaw.endsWith('.ts') ||
+      lowerRaw.includes('.ts?') ||
+      (channel.sourceName !== 'STC Flussonic' && /:\d+\/[^/]+\/[^/]+\/\d+$/.test(lowerRaw));
     const looksLikeHls = lowerRaw.includes('.m3u8') || (channel.kind === 'hls' && !isRawMpegTs);
 
-    if (looksLikeHls && Hls.isSupported()) {
+    if (isRawMpegTs && mpegts.isSupported()) {
+      const tsUrl =
+        effectivePlayUrl.startsWith('/api/tv/proxy')
+          ? effectivePlayUrl
+          : `/api/tv/proxy?url=${encodeURIComponent(safeActiveUrl)}`;
+      const player = mpegts.createPlayer(
+        { type: 'mpegts', isLive: true, url: tsUrl },
+        {
+          enableWorker: false,
+          lazyLoad: false,
+          liveBufferLatencyChasing: true,
+          liveBufferLatencyMaxLatency: 3.5,
+          liveBufferLatencyMinRemain: 0.8,
+        }
+      );
+      mpegtsRef.current = player;
+      player.attachMediaElement(video);
+      player.load();
+      player.on(mpegts.Events.ERROR, () => {
+        handleFatalFailure('MPEG-TS stream is offline or unreachable.');
+      });
+      video.addEventListener('canplay', tryAutoplay, { once: true });
+      tryAutoplay();
+    } else if (looksLikeHls && Hls.isSupported()) {
       const hls = new Hls({
         enableWorker: true,
         lowLatencyMode: false,
-        backBufferLength: 30,
-        maxBufferLength: 18,
-        maxMaxBufferLength: 36,
+        backBufferLength: 24,
+        maxBufferLength: 14,
+        maxMaxBufferLength: 28,
         startLevel: -1,
-        manifestLoadingTimeOut: 10000,
-        manifestLoadingMaxRetry: 2,
-        fragLoadingMaxRetry: 3,
+        manifestLoadingTimeOut: 4500,
+        manifestLoadingMaxRetry: 0,
+        levelLoadingTimeOut: 4500,
+        levelLoadingMaxRetry: 1,
+        fragLoadingTimeOut: 6000,
+        fragLoadingMaxRetry: 1,
       });
       hlsRef.current = hls;
       hls.loadSource(effectivePlayUrl);
       hls.attachMedia(video);
 
       hls.on(Hls.Events.MANIFEST_PARSED, () => {
-        setIsBuffering(false);
-        video
-          .play()
-          .then(() => setIsPlaying(true))
-          .catch(() => {
-            // Autoplay muted fallback if browser requires user gesture
-            setIsPlaying(false);
-          });
+        tryAutoplay();
       });
 
       hls.on(Hls.Events.ERROR, (_evt, data) => {
         if (data.fatal) {
           switch (data.type) {
             case Hls.ErrorTypes.NETWORK_ERROR:
-              handleFatalFailure(
-                'Stream could not connect from your current network. Check that the Flussonic TV server is reachable from this Ubuntu host.'
-              );
+              handleFatalFailure('Channel is currently offline or unreachable.');
               break;
             case Hls.ErrorTypes.MEDIA_ERROR:
               hls.recoverMediaError();
               break;
             default:
               hls.destroy();
-              handleFatalFailure('Playback format is unsupported or stream is temporarily offline.');
+              handleFatalFailure('Playback format is unsupported or stream is offline.');
               break;
           }
         }
       });
-    } else if (looksLikeHls && video.canPlayType('application/vnd.apple.mpegurl')) {
-      video.src = effectivePlayUrl;
-      video
-        .play()
-        .then(() => {
-          setIsPlaying(true);
-          setIsBuffering(false);
-        })
-        .catch(() => setIsBuffering(false));
     } else {
       video.src = effectivePlayUrl;
+      video.addEventListener('canplay', tryAutoplay, { once: true });
+      video.addEventListener(
+        'error',
+        () => {
+          handleFatalFailure('Stream is offline or unreachable.');
+        },
+        { once: true }
+      );
       video
         .play()
         .then(() => {
+          startedPlaying = true;
           setIsPlaying(true);
           setIsBuffering(false);
+          if (stallTimerRef.current) {
+            window.clearTimeout(stallTimerRef.current);
+            stallTimerRef.current = null;
+          }
         })
-        .catch(() => setIsBuffering(false));
+        .catch(() => {
+          video.muted = true;
+          setIsMuted(true);
+          video.play().catch(() => {});
+        });
     }
 
-    return () => {
-      if (hlsRef.current) {
-        hlsRef.current.destroy();
-        hlsRef.current = null;
-      }
-    };
+    return cleanupPlayers;
   }, [
     channel?.id,
     channel?.kind,
     channel?.backupUrl,
+    channel?.sourceName,
     isEmbed,
     mode,
     safeActiveUrl,
@@ -266,6 +356,7 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
     usedProxy,
     isCrossOriginFlussonic,
     onStreamErrorReport,
+    onAutoNextOffline,
     showFeedback,
   ]);
 

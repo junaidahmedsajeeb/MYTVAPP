@@ -10,11 +10,15 @@ interface M3uUploadManagerProps {
 }
 
 function countStreamsPreview(text: string): number {
+  const flussonicMatches = text.match(/^\s*stream\s+[^\s{]+\s*\{/gim);
+  if (flussonicMatches && flussonicMatches.length > 0) {
+    return flussonicMatches.length;
+  }
   const lines = text.split(/\r?\n/);
   let count = 0;
   for (const raw of lines) {
     const line = raw.trim();
-    if (line && !line.startsWith('#') && /^https?:\/\//i.test(line)) {
+    if (line && !line.startsWith('#') && /^(ts)?https?:\/\//i.test(line)) {
       count++;
     }
   }
@@ -51,11 +55,11 @@ export const M3uUploadManager: React.FC<M3uUploadManagerProps> = ({
       const text = await file.text();
       const count = countStreamsPreview(text);
       if (count === 0) {
-        onNotice('err', 'No http(s) stream links found in that file.');
+        onNotice('err', 'No stream links or Flussonic blocks found in that file.');
         return;
       }
       setFileName(file.name);
-      setPlaylistLabel(file.name.replace(/\.(m3u8?|txt)$/i, '').slice(0, 48));
+      setPlaylistLabel(file.name.replace(/\.(m3u8?|txt|conf)$/i, '').slice(0, 48));
       setRawContent(text);
       setPreviewCount(count);
     } catch {
@@ -193,7 +197,7 @@ export const M3uUploadManager: React.FC<M3uUploadManagerProps> = ({
           <input
             ref={fileInputRef}
             type="file"
-            accept=".m3u,.m3u8,.txt,audio/x-mpegurl,application/vnd.apple.mpegurl,text/plain"
+            accept=".m3u,.m3u8,.txt,.conf,audio/x-mpegurl,application/vnd.apple.mpegurl,text/plain"
             className="hidden"
             onChange={(e) => {
               const f = e.target.files?.[0];
@@ -211,10 +215,33 @@ export const M3uUploadManager: React.FC<M3uUploadManagerProps> = ({
           ) : (
             <div className="space-y-1">
               <p className="text-sm font-medium text-white">
-                Drag & drop your M3U file here, or click to browse
+                Drag & drop your M3U / Flussonic config here, or click to browse
               </p>
-              <p className="text-xs text-slate-500">Supports up to 500 channels per file</p>
+              <p className="text-xs text-slate-500">Supports .m3u, .m3u8, .txt, .conf (up to 500 channels)</p>
             </div>
+          )}
+        </div>
+
+        <div className="space-y-1.5">
+          <label className="block text-[11px] font-medium text-slate-400">
+            Or paste M3U / Flussonic / raw stream URLs (including tshttp://)
+          </label>
+          <textarea
+            value={rawContent}
+            onChange={(e) => {
+              const text = e.target.value;
+              setRawContent(text);
+              setPreviewCount(countStreamsPreview(text));
+              if (!playlistLabel && text.trim()) setPlaylistLabel('Custom IPTV List');
+            }}
+            rows={4}
+            placeholder={'#EXTM3U\n#EXTINF:-1,My Channel\nhttp://example.com:80/live/stream.ts'}
+            className="w-full px-3.5 py-2.5 rounded-xl bg-[#090B0E] border border-white/12 text-xs font-mono text-white placeholder:text-slate-600 focus:border-[#F97316] focus:outline-none"
+          />
+          {rawContent && previewCount > 0 && (
+            <p className="text-[11px] text-emerald-400 tabular-nums">
+              {previewCount} stream{previewCount === 1 ? '' : 's'} detected locally
+            </p>
           )}
         </div>
 

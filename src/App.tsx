@@ -76,13 +76,20 @@ export default function App() {
   });
 
   const isScanningRef = useRef(false);
+  const autoSkipFailedRef = useRef<Set<string>>(new Set());
+  const hasAutoSelectedOnlineRef = useRef(false);
   const sitesRef = useRef(sites);
   const channelsRef = useRef(channels);
+  const reachabilityRef = useRef(reachability);
 
   useEffect(() => {
     sitesRef.current = sites;
     channelsRef.current = channels;
   }, [sites, channels]);
+
+  useEffect(() => {
+    reachabilityRef.current = reachability;
+  }, [reachability]);
 
   const toggleFavorite = useCallback((id: string) => {
     setFavorites((prev) => {
@@ -112,7 +119,32 @@ export default function App() {
         setAutoSortReachable(Boolean(data.settings.autoSortReachable));
       }
       if (data.reachability && typeof data.reachability === 'object') {
-        setReachability((prev) => ({ ...prev, ...(data.reachability as Record<string, ReachabilityResult>) }));
+        const nextReach = data.reachability as Record<string, ReachabilityResult>;
+        setReachability((prev) => ({ ...prev, ...nextReach }));
+
+        if (!hasAutoSelectedOnlineRef.current) {
+          const list: TVChannel[] = Array.isArray(data.channels) ? data.channels : channelsRef.current;
+          const activeList = list.filter((c) => c.isActive);
+          const firstOnline = activeList.find((c) => {
+            const st = nextReach[c.streamUrl]?.status;
+            return st === 'working' || st === 'slow';
+          });
+          if (firstOnline) {
+            hasAutoSelectedOnlineRef.current = true;
+            setActiveChannelId((currentId) => {
+              const cur = activeList.find((c) => c.id === currentId);
+              const curStatus = cur ? nextReach[cur.streamUrl]?.status : undefined;
+              if (!cur || curStatus === 'unreachable') {
+                return firstOnline.id;
+              }
+              return currentId;
+            });
+          } else if (
+            activeList.some((c) => nextReach[c.streamUrl]?.status === 'unreachable')
+          ) {
+            hasAutoSelectedOnlineRef.current = true;
+          }
+        }
       }
     } catch {
       // Keep bundled seed catalog visible offline
@@ -208,6 +240,7 @@ export default function App() {
 
   const handleNextChannel = useCallback(() => {
     if (playableList.length === 0) return;
+    autoSkipFailedRef.current.clear();
     const idx = playableList.findIndex((c) => c.id === activeChannelId);
     const next = playableList[(idx + 1) % playableList.length];
     if (next) setActiveChannelId(next.id);
@@ -215,6 +248,7 @@ export default function App() {
 
   const handlePrevChannel = useCallback(() => {
     if (playableList.length === 0) return;
+    autoSkipFailedRef.current.clear();
     const idx = playableList.findIndex((c) => c.id === activeChannelId);
     const prev = playableList[(idx - 1 + playableList.length) % playableList.length];
     if (prev) setActiveChannelId(prev.id);
@@ -224,6 +258,7 @@ export default function App() {
     (num: number) => {
       const target = channels.find((c) => c.isActive && c.number === num);
       if (target) {
+        autoSkipFailedRef.current.clear();
         setActiveChannelId(target.id);
         setActiveTab('tv');
         if (playerMode === 'hidden') setPlayerMode('inline');
@@ -238,6 +273,42 @@ export default function App() {
       [url]: { status: 'unreachable', checkedAt: Date.now(), source: 'browser' },
     }));
   }, []);
+
+  const handleAutoNextOffline = useCallback(
+    (failedChannelId: string) => {
+      autoSkipFailedRef.current.add(failedChannelId);
+      const list = playableList;
+      if (list.length <= 1) return;
+
+      const failedIdx = Math.max(
+        0,
+        list.findIndex((c) => c.id === failedChannelId)
+      );
+      const reach = reachabilityRef.current;
+      const orderedCandidates: TVChannel[] = [];
+      for (let i = 1; i < list.length; i++) {
+        orderedCandidates.push(list[(failedIdx + i) % list.length]);
+      }
+
+      const untried = orderedCandidates.filter((c) => !autoSkipFailedRef.current.has(c.id));
+      if (untried.length === 0) return;
+
+      // Prefer real online (working/slow), then unverified, skipping known unreachable
+      const nextOnline = untried.find((c) => {
+        const st = reach[c.streamUrl]?.status;
+        return st === 'working' || st === 'slow';
+      });
+      const nextUnverified = untried.find((c) => {
+        const st = reach[c.streamUrl]?.status;
+        return st !== 'unreachable';
+      });
+      const next = nextOnline || nextUnverified;
+      if (next) {
+        setActiveChannelId(next.id);
+      }
+    },
+    [playableList]
+  );
 
   const { digitsBuffer } = useTvRemote({
     enabled: tvMode,
@@ -274,6 +345,7 @@ export default function App() {
   };
 
   const handleSelectChannel = (ch: TVChannel) => {
+    autoSkipFailedRef.current.clear();
     setActiveChannelId(ch.id);
     if (activeTab !== 'tv') {
       setActiveTab('tv');
@@ -412,6 +484,7 @@ export default function App() {
             onToggleAutoSort={() => setAutoSortReachable((v) => !v)}
             defaultZoom={settings.defaultPlayerZoom}
             onStreamErrorReport={handleStreamErrorReport}
+            onAutoNextOffline={handleAutoNextOffline}
             settings={settings}
           />
         )}
@@ -476,6 +549,7 @@ export default function App() {
           onToggleFavorite={toggleFavorite}
           defaultZoom={settings.defaultPlayerZoom}
           onStreamErrorReport={handleStreamErrorReport}
+          onAutoNextOffline={handleAutoNextOffline}
         />
       )}
 

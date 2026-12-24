@@ -33,6 +33,7 @@ interface LiveTvViewProps {
   onToggleAutoSort: () => void;
   defaultZoom: 'fit' | 'cover' | 'zoom125' | 'zoom150';
   onStreamErrorReport: (url: string) => void;
+  onAutoNextOffline?: (failedChannelId: string) => void;
   settings: AppSettings;
 }
 
@@ -84,15 +85,12 @@ const SPOTLIGHT_CARDS: {
 ];
 
 function statusCopy(result?: ReachabilityResult): { label: string; colorClass: string } {
-  if (!result || result.status === 'unknown') {
-    return { label: 'Ready', colorClass: 'text-slate-400' };
-  }
-  if (result.status === 'checking') {
+  if (!result || result.status === 'unknown' || result.status === 'checking') {
     return { label: 'Checking', colorClass: 'text-slate-400' };
   }
   if (result.status === 'working') {
     return {
-      label: result.latencyMs ? `Working · ${result.latencyMs} ms` : 'Working',
+      label: result.latencyMs ? `Online · ${result.latencyMs} ms` : 'Online',
       colorClass: 'text-emerald-400',
     };
   }
@@ -102,7 +100,7 @@ function statusCopy(result?: ReachabilityResult): { label: string; colorClass: s
       colorClass: 'text-amber-400',
     };
   }
-  return { label: 'Offline on ISP', colorClass: 'text-rose-400' };
+  return { label: 'Offline', colorClass: 'text-rose-400' };
 }
 
 export const LiveTvView: React.FC<LiveTvViewProps> = ({
@@ -124,6 +122,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
   onToggleAutoSort,
   defaultZoom,
   onStreamErrorReport,
+  onAutoNextOffline,
   settings,
 }) => {
   const features = { ...DEFAULT_FEATURES, ...(settings.features || {}) };
@@ -203,6 +202,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
                   onToggleFavorite={onToggleFavorite}
                   defaultZoom={defaultZoom}
                   onStreamErrorReport={onStreamErrorReport}
+                  onAutoNextOffline={onAutoNextOffline}
                 />
               ) : (
                 <div className="relative aspect-video w-full rounded-2xl overflow-hidden bg-[#11151B] border border-white/10">

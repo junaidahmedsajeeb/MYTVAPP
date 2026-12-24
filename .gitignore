@@ -7,4 +7,7 @@ coverage/
 .env*
 !.env.example
 data/poster-cache/
+data/private-*
+data/flussonic.conf
+
 
