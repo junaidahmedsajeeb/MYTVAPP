@@ -27,8 +27,10 @@ export interface ReachabilityResult {
   latencyMs?: number;
   segmentMs?: number;
   consecutiveOk?: number;
+  consecutiveFail?: number;
   uptimePct?: number;
   healthyLongtime?: boolean;
+  autoOff?: boolean;
   checkedAt?: number;
   source?: 'browser' | 'server';
 }

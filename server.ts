@@ -91,14 +91,39 @@ function loadDatabase(): FanTaDatabase {
           ? rawSettings.homeSections
           : DEFAULT_HOME_SECTIONS.map((s) => ({ ...s })),
     };
-    const loadedSites = Array.isArray(parsed.sites) ? parsed.sites : INITIAL_DATABASE.sites;
+    let didMigrate = false;
+    const removedDeadSeedSites = new Set([
+      'site-ctgmovies',
+      'site-beeflix',
+      'site-ftpserverbd',
+      'site-github-bdix-iptv',
+    ]);
+    const rawLoadedSites = Array.isArray(parsed.sites) ? parsed.sites : INITIAL_DATABASE.sites;
+    const loadedSites = rawLoadedSites.filter((s) => !removedDeadSeedSites.has(s.id));
+    if (loadedSites.length !== rawLoadedSites.length) {
+      didMigrate = true;
+    }
     if (!loadedSites.some((s) => s.id === 'site-moviehaat' || s.url.includes('moviehaat.net'))) {
       const movieHaatSeed = INITIAL_DATABASE.sites.find((s) => s.id === 'site-moviehaat');
-      if (movieHaatSeed) loadedSites.splice(2, 0, { ...movieHaatSeed });
+      if (movieHaatSeed) {
+        loadedSites.splice(2, 0, { ...movieHaatSeed });
+        didMigrate = true;
+      }
     }
     for (const s of loadedSites) {
       if (s.id === 'site-showtime' || s.url.includes('showtimebd.com')) {
-        s.isPrimary = true;
+        if (!s.isPrimary) {
+          s.isPrimary = true;
+          didMigrate = true;
+        }
+      }
+      if (s.id === 'site-stctvbd' || s.url.includes('stctvbd.com')) {
+        const backups = Array.isArray(s.backupUrls) ? [...s.backupUrls] : [];
+        if (!backups.includes('http://stream.stctvbd.com:8080')) {
+          backups.unshift('http://stream.stctvbd.com:8080');
+          s.backupUrls = backups;
+          didMigrate = true;
+        }
       }
     }
     const legacySeedIds = new Set([
@@ -126,7 +151,6 @@ function loadDatabase(): FanTaDatabase {
     let loadedChannels = Array.isArray(parsed.channels)
       ? parsed.channels
       : INITIAL_DATABASE.channels.map((c) => ({ ...c }));
-    let didMigrate = false;
     if (!loadedChannels.some((c) => c.id.startsWith('ch-stc-'))) {
       const customChannels = loadedChannels.filter(
         (c) => !legacySeedIds.has(c.id) || Boolean(c.playlistId),
@@ -139,6 +163,21 @@ function loadDatabase(): FanTaDatabase {
         })),
       ];
       didMigrate = true;
+    }
+
+    // Add verified-online official/public BD live streams once if not already present
+    if (!loadedChannels.some((c) => c.id.startsWith('ch-bd-'))) {
+      const officialBdSeeds = INITIAL_DATABASE.channels.filter((c) => c.id.startsWith('ch-bd-'));
+      if (officialBdSeeds.length > 0) {
+        loadedChannels = [
+          ...loadedChannels,
+          ...officialBdSeeds.map((c, idx) => ({
+            ...c,
+            order: loadedChannels.length + idx + 1,
+          })),
+        ];
+        didMigrate = true;
+      }
     }
 
     const rawFlussonicBase = (process.env.FLUSSONIC_BASE_URL || '').trim().replace(/\/+$/, '');
@@ -459,8 +498,10 @@ async function startServer() {
     latencyMs?: number;
     segmentMs?: number;
     consecutiveOk?: number;
+    consecutiveFail?: number;
     uptimePct?: number;
     healthyLongtime?: boolean;
+    autoOff?: boolean;
     checkedAt: number;
     source: 'server';
   };
@@ -634,16 +675,20 @@ async function startServer() {
         ? Math.round(prev.samplesMs.reduce((a, b) => a + b, 0) / prev.samplesMs.length)
         : probe.latencyMs;
 
-    // Only promote a channel as "healthyLongtime" when it stays fast across multiple real segment checks
+    // Only promote a channel as "healthyLongtime" when it stays fast across multiple real segment checks.
+    // Auto-flag "autoOff" after 3 consecutive real failures so unplaying channels stay hidden automatically.
     const healthyLongtime = prev.consecutiveOk >= 2 && uptimePct >= 80 && (avgLatencyMs ?? 9999) <= 1200;
+    const autoOff = prev.consecutiveFail >= 3;
 
     return {
       status: probe.status,
       latencyMs: avgLatencyMs,
       segmentMs: probe.segmentMs,
       consecutiveOk: prev.consecutiveOk,
+      consecutiveFail: prev.consecutiveFail,
       uptimePct,
       healthyLongtime,
+      autoOff,
       checkedAt: Date.now(),
       source: 'server',
     };
@@ -1077,16 +1122,19 @@ async function startServer() {
     const h = hostname.toLowerCase().replace(/^www\./, '');
     if (isLoopbackOrMetadataHost(h)) return false;
     if (learnedStreamHosts.has(h)) return true;
-    const envFlussonic = (process.env.FLUSSONIC_BASE_URL || '').trim();
-    if (envFlussonic) {
+    const envFlussonicBases = [
+      (process.env.FLUSSONIC_BASE_URL || '').trim(),
+      (process.env.FLUSSONIC_BACKUP_BASE_URL || '').trim(),
+    ].filter(Boolean);
+    for (const base of envFlussonicBases) {
       try {
-        const fh = new URL(envFlussonic).hostname.toLowerCase().replace(/^www\./, '');
+        const fh = new URL(base).hostname.toLowerCase().replace(/^www\./, '');
         if (h === fh || h.endsWith('.' + fh)) return true;
       } catch {
         // ignore
       }
     }
-    if (h === 'stctvbd.com' || h.endsWith('.stctvbd.com')) return true;
+    if (h === 'stctvbd.com' || h === 'stream.stctvbd.com' || h.endsWith('.stctvbd.com')) return true;
     for (const ch of db.channels) {
       for (const u of [ch.streamUrl, ch.backupUrl]) {
         if (!u) continue;

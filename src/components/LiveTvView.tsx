@@ -138,6 +138,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
   }, [settings.homeSections]);
   const [selectedCategory, setSelectedCategory] = useState<'All' | 'Working' | ChannelCategory>('All');
   const [searchQuery, setSearchQuery] = useState('');
+  const [showOffline, setShowOffline] = useState(false);
   const [snapshotIds, setSnapshotIds] = useState<Set<string>>(new Set());
 
   useEffect(() => {
@@ -164,15 +165,37 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
     };
   }, []);
 
+  const workingCount = useMemo(
+    () =>
+      channels.filter((c) => {
+        const st = reachability[c.streamUrl]?.status;
+        return c.isActive && (st === 'working' || st === 'slow');
+      }).length,
+    [channels, reachability]
+  );
+
+  const offlineCount = useMemo(
+    () =>
+      channels.filter((c) => {
+        const r = reachability[c.streamUrl];
+        return c.isActive && (r?.status === 'unreachable' || r?.autoOff);
+      }).length,
+    [channels, reachability]
+  );
+
+  const shouldAutoHideOffline = !showOffline && workingCount > 0;
+
   const filteredChannels = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return channels.filter((ch) => {
       if (!ch.isActive) return false;
+      const r = reachability[ch.streamUrl];
+      const isOff = r?.status === 'unreachable' || r?.autoOff;
       if (selectedCategory === 'Working') {
-        const st = reachability[ch.streamUrl]?.status;
-        if (st !== 'working' && st !== 'slow') return false;
-      } else if (selectedCategory !== 'All' && ch.category !== selectedCategory) {
-        return false;
+        if (r?.status !== 'working' && r?.status !== 'slow') return false;
+      } else {
+        if (shouldAutoHideOffline && isOff && !q) return false;
+        if (selectedCategory !== 'All' && ch.category !== selectedCategory) return false;
       }
       if (!q) return true;
       return (
@@ -182,16 +205,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
         String(ch.number).includes(q)
       );
     });
-  }, [channels, selectedCategory, searchQuery, reachability]);
-
-  const workingCount = useMemo(
-    () =>
-      channels.filter((c) => {
-        const st = reachability[c.streamUrl]?.status;
-        return c.isActive && st === 'working';
-      }).length,
-    [channels, reachability]
-  );
+  }, [channels, selectedCategory, searchQuery, reachability, shouldAutoHideOffline]);
 
   const renderSection = (section: HomeSectionConfig) => {
     if (!section.enabled) return null;
@@ -299,7 +313,12 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
             </div>
             <div className="flex items-center gap-3 overflow-x-auto no-scrollbar pb-2 snap-x">
               {channels
-                .filter((c) => c.isActive)
+                .filter((c) => {
+                  if (!c.isActive) return false;
+                  if (!shouldAutoHideOffline) return true;
+                  const r = reachability[c.streamUrl];
+                  return r?.status !== 'unreachable' && !r?.autoOff;
+                })
                 .slice(0, 14)
                 .map((ch) => {
                   const isSelected = activeChannel?.id === ch.id;
@@ -404,6 +423,18 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
                   >
                     Working First: {autoSortReachable ? 'On' : 'Off'}
                   </button>
+                  {offlineCount > 0 && workingCount > 0 && (
+                    <button
+                      onClick={() => setShowOffline((v) => !v)}
+                      className={`px-3.5 py-2.5 rounded-xl text-xs font-medium border transition-colors whitespace-nowrap shrink-0 min-h-[40px] tabular-nums ${
+                        showOffline
+                          ? 'border-rose-500/45 bg-rose-500/12 text-rose-300'
+                          : 'border-white/10 bg-[#131822] text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      {showOffline ? 'Hide' : 'Show'} Offline ({offlineCount})
+                    </button>
+                  )}
                 </div>
               )}
             </div>

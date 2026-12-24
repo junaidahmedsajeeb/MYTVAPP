@@ -94,6 +94,8 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
   const streamLoadStartRef = useRef<number>(0);
   const reportedLatencyUrlRef = useRef<string | null>(null);
   const reachabilityStatusRef = useRef(reachability?.status);
+  const reachabilityAutoOffRef = useRef(Boolean(reachability?.autoOff));
+  const reachabilitySourceRef = useRef(reachability?.source);
   const snapshotSentRef = useRef<Set<string>>(new Set());
   const snapshotTimerRef = useRef<number | null>(null);
   const touchStartRef = useRef<{ x: number; y: number; time: number } | null>(null);
@@ -101,7 +103,9 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
 
   useEffect(() => {
     reachabilityStatusRef.current = reachability?.status;
-  }, [reachability?.status]);
+    reachabilityAutoOffRef.current = Boolean(reachability?.autoOff);
+    reachabilitySourceRef.current = reachability?.source;
+  }, [reachability?.status, reachability?.autoOff, reachability?.source]);
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [isBuffering, setIsBuffering] = useState(false);
@@ -211,9 +215,14 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
     };
     cleanupPlayers();
 
-    // If the background probe already confirmed this channel is offline and the user did not manually retry,
-    // fail cleanly without firing doomed proxy 502 requests and let auto-skip advance to an online channel.
-    if (reachabilityStatusRef.current === 'unreachable' && retryNonce === 0 && !usedBackup && !usedProxy) {
+    // Skip doomed auto-load ONLY when the browser itself already failed or the server confirmed
+    // multiple consecutive failures (autoOff) on an HTTPS/proxied page. On plain HTTP LAN pages,
+    // still try direct browser playback once in case the browser has BDIX peering (e.g. 172.16.18.18).
+    const confirmedOffline =
+      reachabilityStatusRef.current === 'unreachable' &&
+      (reachabilitySourceRef.current === 'browser' ||
+        (reachabilityAutoOffRef.current && isHttpsPage));
+    if (confirmedOffline && retryNonce === 0 && !usedBackup && !usedProxy) {
       setIsBuffering(false);
       setIsPlaying(false);
       setErrorMsg('Channel is currently offline or unreachable on this network.');

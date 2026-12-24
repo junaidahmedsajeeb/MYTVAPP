@@ -54,6 +54,7 @@ export const FtpHubView: React.FC<FtpHubViewProps> = ({
 }) => {
   const [category, setCategory] = useState<'All' | 'Reachable' | SiteCategory>('All');
   const [query, setQuery] = useState('');
+  const [showOffline, setShowOffline] = useState(false);
 
   const primarySites = useMemo(
     () => sites.filter((s) => s.isActive && s.isPrimary),
@@ -69,6 +70,17 @@ export const FtpHubView: React.FC<FtpHubViewProps> = ({
     [sites, reachability]
   );
 
+  const offlineThirdPartyCount = useMemo(
+    () =>
+      sites.filter((s) => {
+        if (!s.isActive || s.isPrimary) return false;
+        return reachability[s.url]?.status === 'unreachable';
+      }).length,
+    [sites, reachability]
+  );
+
+  const shouldHideOfflineSites = !showOffline && reachableCount > 0;
+
   const isPrivateHttpHost =
     typeof window !== 'undefined' && window.location.protocol === 'http:';
 
@@ -76,11 +88,12 @@ export const FtpHubView: React.FC<FtpHubViewProps> = ({
     const q = query.trim().toLowerCase();
     return sites.filter((s) => {
       if (!s.isActive) return false;
+      const st = reachability[s.url]?.status;
       if (category === 'Reachable') {
-        const st = reachability[s.url]?.status;
         if (st !== 'working' && st !== 'slow') return false;
-      } else if (category !== 'All' && s.category !== category) {
-        return false;
+      } else {
+        if (shouldHideOfflineSites && !s.isPrimary && st === 'unreachable' && !q) return false;
+        if (category !== 'All' && s.category !== category) return false;
       }
       if (!q) return true;
       return (
@@ -91,7 +104,7 @@ export const FtpHubView: React.FC<FtpHubViewProps> = ({
         s.tags.some((t) => t.toLowerCase().includes(q))
       );
     });
-  }, [sites, category, query, reachability]);
+  }, [sites, category, query, reachability, shouldHideOfflineSites]);
 
   return (
     <div className="space-y-10">
@@ -123,6 +136,18 @@ export const FtpHubView: React.FC<FtpHubViewProps> = ({
             <RefreshCw className={`w-3.5 h-3.5 ${isScanning ? 'animate-spin' : ''}`} />
             {isScanning ? 'Checking Servers...' : `Check Network (${reachableCount} Live)`}
           </button>
+          {offlineThirdPartyCount > 0 && reachableCount > 0 && (
+            <button
+              onClick={() => setShowOffline((v) => !v)}
+              className={`px-3.5 py-2.5 rounded-xl text-xs font-medium border transition-colors whitespace-nowrap tabular-nums ${
+                showOffline
+                  ? 'border-rose-500/45 bg-rose-500/12 text-rose-300'
+                  : 'border-white/10 bg-[#131822] text-slate-400 hover:text-white'
+              }`}
+            >
+              {showOffline ? 'Hide' : 'Show'} Offline ({offlineThirdPartyCount})
+            </button>
+          )}
         </div>
       </section>
 
