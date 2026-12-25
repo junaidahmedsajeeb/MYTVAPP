@@ -43,6 +43,7 @@ const CHANNEL_CATEGORIES: ChannelCategory[] = [
   'Movies',
   'Entertainment',
   'Kids',
+  'Documentary',
   'Islamic',
   'Music',
   'International',

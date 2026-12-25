@@ -5,6 +5,7 @@ export type ChannelCategory =
   | 'Movies'
   | 'Entertainment'
   | 'Kids'
+  | 'Documentary'
   | 'Islamic'
   | 'Music'
   | 'International';
@@ -33,6 +34,15 @@ export interface ReachabilityResult {
   autoOff?: boolean;
   checkedAt?: number;
   source?: 'browser' | 'server';
+}
+
+export interface FeaturedLineup {
+  sports: string[];
+  indian: string[];
+  kids: string[];
+  documentary: string[];
+  islamic: string[];
+  updatedAt: number;
 }
 
 export interface TVChannel {

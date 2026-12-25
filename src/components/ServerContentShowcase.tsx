@@ -448,6 +448,11 @@ export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
       )
     : [];
 
+  // Hide the movie poster showcase completely when no live BDIX movie thumbnails are reachable right now
+  if (!initialLoading && realItems.length === 0) {
+    return null;
+  }
+
   return (
     <section className="space-y-7">
       {/* Source Filter Bar + Live Pull Button */}
@@ -479,7 +484,7 @@ export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
         </button>
       </div>
 
-      {/* Loading Skeleton (No Dummy Text Boxes!) */}
+      {/* Loading Skeleton */}
       {initialLoading && realItems.length === 0 ? (
         <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3 sm:gap-4">
           {Array.from({ length: 6 }).map((_, idx) => (
@@ -488,25 +493,6 @@ export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
               className="aspect-[2/3] w-full rounded-xl bg-white/[0.04] border border-white/8 animate-pulse"
             />
           ))}
-        </div>
-      ) : realItems.length === 0 ? (
-        <div className="rounded-2xl bg-[#11151D] border border-white/10 p-8 text-center space-y-3">
-          <p className="font-display text-base font-semibold text-white">
-            Waiting for live BDIX movie posters
-          </p>
-          <p className="text-xs text-slate-400 max-w-md mx-auto leading-relaxed">
-            FanTa only displays original movie thumbnails from connected BDIX portals (Showtime BD, MovieHaat, DFlix/DiscoveryFTP, CircleFTP). Connect to your BDIX network and tap Refresh Posters.
-          </p>
-          <button
-            type="button"
-            onClick={() => void fetchLiveCatalog(true)}
-            disabled={syncing}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-medium text-white"
-            style={{ backgroundColor: 'var(--fanta-accent, #F97316)' }}
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
-            Retry Live Sync
-          </button>
         </div>
       ) : viewAllShelf ? (
         <div className="space-y-5">

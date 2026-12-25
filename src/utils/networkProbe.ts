@@ -153,6 +153,12 @@ function statusRank(r?: ReachabilityResult): number {
   }
 }
 
+function isStcChannel(ch: TVChannel): boolean {
+  const src = (ch.sourceName || '').toLowerCase();
+  const url = (ch.streamUrl || '').toLowerCase();
+  return ch.id.startsWith('ch-stc-') || src.includes('stc') || url.includes('stctvbd.com');
+}
+
 export function sortChannelsSmart(
   channels: TVChannel[],
   reachability: Record<string, ReachabilityResult>,
@@ -165,7 +171,11 @@ export function sortChannelsSmart(
       const ra = statusRank(rA);
       const rb = statusRank(rB);
       if (ra !== rb) return ra - rb;
-      // Within healthy/working, higher uptime first, then lowest real segment latency
+      // Always keep user's primary STC Flussonic (stctvbd.com) channels ahead of external backups
+      const stcA = isStcChannel(a);
+      const stcB = isStcChannel(b);
+      if (stcA !== stcB) return stcA ? -1 : 1;
+      // Within same health tier, higher uptime first, then lowest real segment latency
       const ua = rA?.uptimePct ?? 0;
       const ub = rB?.uptimePct ?? 0;
       if (ra <= 1 && ua !== ub) return ub - ua;
@@ -173,8 +183,11 @@ export function sortChannelsSmart(
       const la = rA?.latencyMs ?? 99999;
       const lb = rB?.latencyMs ?? 99999;
       if (ra <= 2 && la !== lb) return la - lb;
-    } else if (Boolean(a.isPrimary) !== Boolean(b.isPrimary)) {
-      return a.isPrimary ? -1 : 1;
+    } else {
+      const stcA = isStcChannel(a);
+      const stcB = isStcChannel(b);
+      if (stcA !== stcB) return stcA ? -1 : 1;
+      if (Boolean(a.isPrimary) !== Boolean(b.isPrimary)) return a.isPrimary ? -1 : 1;
     }
     return a.number - b.number;
   });

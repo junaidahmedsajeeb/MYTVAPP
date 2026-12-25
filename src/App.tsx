@@ -18,6 +18,7 @@ import type {
   ApkReleaseConfig,
   AppSettings,
   BdixSite,
+  FeaturedLineup,
   M3uPlaylistSource,
   PlayerMode,
   ReachabilityResult,
@@ -53,6 +54,7 @@ export default function App() {
 
   const [autoSortReachable, setAutoSortReachable] = useState(true);
   const [reachability, setReachability] = useState<Record<string, ReachabilityResult>>({});
+  const [featured, setFeatured] = useState<FeaturedLineup | null>(null);
   const [isScanning, setIsScanning] = useState(false);
 
   const [activeChannelId, setActiveChannelId] = useState<string>(
@@ -117,6 +119,9 @@ export default function App() {
       if (data.settings) {
         setSettings(data.settings);
         setAutoSortReachable(Boolean(data.settings.autoSortReachable));
+      }
+      if (data.featured && typeof data.featured === 'object') {
+        setFeatured(data.featured as FeaturedLineup);
       }
       if (data.reachability && typeof data.reachability === 'object') {
         const nextReach = data.reachability as Record<string, ReachabilityResult>;
@@ -523,6 +528,7 @@ export default function App() {
             onStreamLatencyReport={handleStreamLatencyReport}
             onAutoNextOffline={handleAutoNextOffline}
             settings={settings}
+            featured={featured}
           />
         )}
 

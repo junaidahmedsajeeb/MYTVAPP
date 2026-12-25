@@ -5,6 +5,7 @@ import type {
   AppSettings,
   BdixSite,
   ChannelCategory,
+  FeaturedLineup,
   HomeSectionConfig,
   PlayerMode,
   ReachabilityResult,
@@ -36,6 +37,7 @@ interface LiveTvViewProps {
   onStreamLatencyReport?: (url: string, latencyMs: number) => void;
   onAutoNextOffline?: (failedChannelId: string) => void;
   settings: AppSettings;
+  featured?: FeaturedLineup | null;
 }
 
 function isSafeExternalUrl(raw?: string): boolean {
@@ -48,16 +50,36 @@ function isSafeExternalUrl(raw?: string): boolean {
   }
 }
 
-const CATEGORIES: ('All' | 'Working' | ChannelCategory)[] = [
+type TvFilterTab = 'All' | 'Featured' | 'Working' | 'Indian' | ChannelCategory;
+
+const CATEGORIES: TvFilterTab[] = [
   'All',
+  'Featured',
   'Working',
   'Bangla',
-  'News',
   'Sports',
+  'Indian',
   'Movies',
+  'Kids',
+  'Documentary',
+  'Islamic',
+  'News',
   'Entertainment',
   'International',
 ];
+
+function isIndianEntertainmentChannel(ch: TVChannel): boolean {
+  const n = ch.name.toLowerCase();
+  return /(star jalsha|jalsha movies|zee bangla|colors bangla|star plus|colors|sony tv|star gold|zee cinema|colors cineplex|and picture|sony aath|sun bangla|enterr10)/.test(
+    n
+  );
+}
+
+function isStcPriority(ch: TVChannel): boolean {
+  const src = (ch.sourceName || '').toLowerCase();
+  const u = (ch.streamUrl || '').toLowerCase();
+  return ch.id.startsWith('ch-stc-') || src.includes('stc') || u.includes('stctvbd.com');
+}
 
 const SPOTLIGHT_CARDS: {
   title: string;
@@ -127,6 +149,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
   onStreamLatencyReport,
   onAutoNextOffline,
   settings,
+  featured,
 }) => {
   const features = { ...DEFAULT_FEATURES, ...(settings.features || {}) };
   const orderedSections = useMemo(() => {
@@ -136,7 +159,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
         : DEFAULT_HOME_SECTIONS;
     return [...list].sort((a, b) => a.order - b.order);
   }, [settings.homeSections]);
-  const [selectedCategory, setSelectedCategory] = useState<'All' | 'Working' | ChannelCategory>('All');
+  const [selectedCategory, setSelectedCategory] = useState<TvFilterTab>('All');
   const [searchQuery, setSearchQuery] = useState('');
   const [showOffline, setShowOffline] = useState(false);
   const [snapshotIds, setSnapshotIds] = useState<Set<string>>(new Set());
@@ -158,44 +181,132 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
     void loadSnapshots();
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'visible') void loadSnapshots();
-    }, 60_000);
+    }, 20_000);
     return () => {
       active = false;
       window.clearInterval(timer);
     };
   }, []);
 
+  // Deduplicate exact duplicate stream URLs (keeping highest-ranked STC-first copy)
+  const uniqueActiveChannels = useMemo(() => {
+    const seen = new Set<string>();
+    const out: TVChannel[] = [];
+    for (const ch of channels) {
+      if (!ch.isActive) continue;
+      if (seen.has(ch.streamUrl)) continue;
+      seen.add(ch.streamUrl);
+      out.push(ch);
+    }
+    return out;
+  }, [channels]);
+
+  const channelById = useMemo(() => {
+    const map = new Map<string, TVChannel>();
+    for (const ch of uniqueActiveChannels) map.set(ch.id, ch);
+    return map;
+  }, [uniqueActiveChannels]);
+
+  // Server-computed verified-online minimum-latency Featured lineup (with STC-first live fallback)
+  const featuredGroups = useMemo(() => {
+    const resolveIds = (ids?: string[]) =>
+      (ids || []).map((id) => channelById.get(id)).filter((c): c is TVChannel => Boolean(c));
+
+    const onlineOnly = (pred: (c: TVChannel) => boolean, limit: number) =>
+      uniqueActiveChannels
+        .filter((c) => {
+          const st = reachability[c.streamUrl]?.status;
+          return (st === 'working' || st === 'slow') && pred(c);
+        })
+        .slice(0, limit);
+
+    const sportsFromServer = resolveIds(featured?.sports);
+    const indianFromServer = resolveIds(featured?.indian);
+    const kidsFromServer = resolveIds(featured?.kids);
+    const docFromServer = resolveIds(featured?.documentary);
+    const islamicFromServer = resolveIds(featured?.islamic);
+
+    const sports =
+      sportsFromServer.length > 0
+        ? sportsFromServer
+        : onlineOnly((c) => c.category === 'Sports', 12);
+    const indian =
+      indianFromServer.length > 0 ? indianFromServer : onlineOnly((c) => isIndianEntertainmentChannel(c), 2);
+    const kids =
+      kidsFromServer.length > 0 ? kidsFromServer : onlineOnly((c) => c.category === 'Kids', 2);
+    const documentary =
+      docFromServer.length > 0
+        ? docFromServer
+        : onlineOnly(
+            (c) =>
+              c.category === 'Documentary' ||
+              /(discovery|nat geo|bbc earth|history|documentary|cgtn doc)/i.test(c.name),
+            2
+          );
+    const islamic =
+      islamicFromServer.length > 0
+        ? islamicFromServer
+        : onlineOnly(
+            (c) =>
+              c.category === 'Islamic' ||
+              /(azan|quran|iqraa|madani|peace tv|makkah|islamic)/i.test(c.name),
+            2
+          );
+    const idSet = new Set(
+      [...sports, ...indian, ...kids, ...documentary, ...islamic].map((c) => c.id)
+    );
+    return {
+      sports,
+      indian,
+      kids,
+      documentary,
+      islamic,
+      idSet,
+      hasAny: idSet.size > 0,
+    };
+  }, [featured, channelById, uniqueActiveChannels, reachability]);
+
   const workingCount = useMemo(
     () =>
-      channels.filter((c) => {
+      uniqueActiveChannels.filter((c) => {
         const st = reachability[c.streamUrl]?.status;
-        return c.isActive && (st === 'working' || st === 'slow');
+        return st === 'working' || st === 'slow';
       }).length,
-    [channels, reachability]
+    [uniqueActiveChannels, reachability]
   );
 
   const offlineCount = useMemo(
     () =>
-      channels.filter((c) => {
+      uniqueActiveChannels.filter((c) => {
         const r = reachability[c.streamUrl];
-        return c.isActive && (r?.status === 'unreachable' || r?.autoOff);
+        return r?.status === 'unreachable' || r?.autoOff;
       }).length,
-    [channels, reachability]
+    [uniqueActiveChannels, reachability]
   );
 
   const shouldAutoHideOffline = !showOffline && workingCount > 0;
 
+  const matchesCategory = (ch: TVChannel, cat: TvFilterTab): boolean => {
+    if (cat === 'All') return true;
+    if (cat === 'Featured') return featuredGroups.idSet.has(ch.id);
+    if (cat === 'Working') {
+      const st = reachability[ch.streamUrl]?.status;
+      return st === 'working' || st === 'slow';
+    }
+    if (cat === 'Indian') return isIndianEntertainmentChannel(ch);
+    return ch.category === cat;
+  };
+
   const filteredChannels = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return channels.filter((ch) => {
-      if (!ch.isActive) return false;
+    return uniqueActiveChannels.filter((ch) => {
       const r = reachability[ch.streamUrl];
       const isOff = r?.status === 'unreachable' || r?.autoOff;
       if (selectedCategory === 'Working') {
         if (r?.status !== 'working' && r?.status !== 'slow') return false;
       } else {
         if (shouldAutoHideOffline && isOff && !q) return false;
-        if (selectedCategory !== 'All' && ch.category !== selectedCategory) return false;
+        if (!matchesCategory(ch, selectedCategory)) return false;
       }
       if (!q) return true;
       return (
@@ -205,7 +316,40 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
         String(ch.number).includes(q)
       );
     });
-  }, [channels, selectedCategory, searchQuery, reachability, shouldAutoHideOffline]);
+  }, [uniqueActiveChannels, selectedCategory, searchQuery, reachability, shouldAutoHideOffline, featuredGroups.idSet]);
+
+  const railChannels = useMemo(
+    () =>
+      uniqueActiveChannels
+        .filter((c) => {
+          const r = reachability[c.streamUrl];
+          if (shouldAutoHideOffline && (r?.status === 'unreachable' || r?.autoOff)) return false;
+          return matchesCategory(c, selectedCategory);
+        })
+        .slice(0, 18),
+    [uniqueActiveChannels, reachability, shouldAutoHideOffline, selectedCategory, featuredGroups.idSet]
+  );
+
+  const renderThumbnail = (ch: TVChannel, sizeClass: string, textClass: string) => {
+    const slug = ch.id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 80);
+    return (
+      <div
+        className={`relative rounded-lg overflow-hidden flex items-center justify-center font-display font-bold text-white shrink-0 border border-white/10 ${sizeClass} ${textClass}`}
+        style={{ backgroundColor: `${ch.accentHex || '#F97316'}36` }}
+      >
+        {snapshotIds.has(slug) ? (
+          <img
+            src={`/api/tv/snapshot/${encodeURIComponent(ch.id)}`}
+            alt={ch.name}
+            loading="lazy"
+            className="w-full h-full object-cover"
+          />
+        ) : (
+          ch.logoText || ch.name.slice(0, 2).toUpperCase()
+        )}
+      </div>
+    );
+  };
 
   const renderSection = (section: HomeSectionConfig) => {
     if (!section.enabled) return null;
@@ -294,63 +438,65 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
       case 'quickSwitch':
         if (!features.showQuickSwitchRail) return null;
         return (
-          <section key={section.id} className="max-w-5xl mx-auto space-y-3">
-            <div className="flex items-center justify-between gap-3 px-1">
-              <p className="text-xs text-slate-400 tabular-nums">
-                {section.title || 'Quick Switch'} · {workingCount > 0 ? `${workingCount} reachable · ` : ''}
-                {channels.filter((c) => c.isActive).length} channels
-              </p>
-              {features.showNetworkScanner && (
+          <section key={section.id} className="max-w-[1380px] mx-auto space-y-6">
+            {/* Easy-Access Category Tabs RIGHT BELOW THE PLAYER */}
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1 px-1">
+              {CATEGORIES.map((cat) => (
                 <button
-                  onClick={onScanNow}
-                  disabled={isScanning}
-                  className="inline-flex items-center gap-1.5 text-xs font-medium text-[#F97316] hover:text-[#FDBA74] disabled:opacity-60 whitespace-nowrap"
+                  key={cat}
+                  onClick={() => setSelectedCategory(cat)}
+                  className={`px-3.5 py-2 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 min-h-[38px] ${
+                    selectedCategory === cat
+                      ? 'bg-[#F97316] text-white shadow-[0_8px_22px_-8px_rgba(249,115,22,0.7)]'
+                      : 'bg-[#131822] text-slate-300 hover:text-white hover:bg-[#1C2332]'
+                  }`}
                 >
-                  <RefreshCw className={`w-3.5 h-3.5 ${isScanning ? 'animate-spin' : ''}`} />
-                  {isScanning ? 'Updating...' : 'Refresh Working'}
+                  {cat === 'Working' ? 'Healthy' : cat}
                 </button>
-              )}
+              ))}
             </div>
-            <div className="flex items-center gap-3 overflow-x-auto no-scrollbar pb-2 snap-x">
-              {channels
-                .filter((c) => {
-                  if (!c.isActive) return false;
-                  if (!shouldAutoHideOffline) return true;
-                  const r = reachability[c.streamUrl];
-                  return r?.status !== 'unreachable' && !r?.autoOff;
-                })
-                .slice(0, 14)
-                .map((ch) => {
+
+            {/* Smooth Wider Quick Switch Rail (STC-first, synced with selected category) */}
+            <div className="space-y-3">
+              <div className="flex items-center justify-between gap-3 px-1">
+                <p className="text-xs text-slate-400 tabular-nums">
+                  {selectedCategory === 'All'
+                    ? 'Quick Switch'
+                    : selectedCategory === 'Working'
+                      ? 'Healthy Channels'
+                      : selectedCategory}{' '}
+                  · {workingCount > 0 ? `${workingCount} online · ` : ''}
+                  {uniqueActiveChannels.length} unique channels
+                </p>
+                {features.showNetworkScanner && (
+                  <button
+                    onClick={onScanNow}
+                    disabled={isScanning}
+                    className="inline-flex items-center gap-1.5 text-xs font-medium text-[#F97316] hover:text-[#FDBA74] disabled:opacity-60 whitespace-nowrap"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${isScanning ? 'animate-spin' : ''}`} />
+                    {isScanning ? 'Updating...' : 'Refresh Health'}
+                  </button>
+                )}
+              </div>
+              <div className="flex items-center gap-3 overflow-x-auto no-scrollbar pb-2 snap-x">
+                {railChannels.map((ch) => {
                   const isSelected = activeChannel?.id === ch.id;
                   const st = statusCopy(reachability[ch.streamUrl]);
                   return (
                     <button
                       key={ch.id}
                       onClick={() => onSelectChannel(ch)}
-                      className={`snap-start fanta-card-lift shrink-0 w-[196px] text-left rounded-xl p-3 border flex items-center gap-3 ${
+                      className={`snap-start fanta-card-lift shrink-0 w-[236px] text-left rounded-xl p-3 border flex items-center gap-3 ${
                         isSelected
-                          ? 'bg-[#1A1F2B] border-[#F97316]/70'
-                          : 'bg-[#11151D] border-white/8 hover:border-white/20'
+                          ? 'bg-[#1A1F2B] border-[#F97316]/75'
+                          : 'bg-[#11151D] border-white/8 hover:border-white/22'
                       }`}
                     >
-                      <div
-                        className="relative w-12 h-10 rounded-lg overflow-hidden flex items-center justify-center font-display text-xs font-bold text-white shrink-0 border border-white/10"
-                        style={{ backgroundColor: `${ch.accentHex || '#F97316'}36` }}
-                      >
-                        {snapshotIds.has(ch.id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 80)) ? (
-                          <img
-                            src={`/api/tv/snapshot/${encodeURIComponent(ch.id)}`}
-                            alt={ch.name}
-                            loading="lazy"
-                            className="w-full h-full object-cover"
-                          />
-                        ) : (
-                          ch.logoText || ch.name.slice(0, 2).toUpperCase()
-                        )}
-                      </div>
-                      <div className="min-w-0 flex-1">
+                      {renderThumbnail(ch, 'w-14 h-11', 'text-xs')}
+                      <div className="min-w-0 flex-1 space-y-0.5">
                         <p
-                          className={`text-xs font-semibold truncate ${
+                          className={`text-[13px] font-semibold truncate ${
                             isSelected ? 'text-[#FDBA74]' : 'text-white'
                           }`}
                         >
@@ -363,7 +509,119 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
                     </button>
                   );
                 })}
+              </div>
             </div>
+
+            {/* Dynamic Server-Verified Featured Showcase (Sports + 2 Indian + 2 Kids + 2 Doc + 2 Islamic) */}
+            {featuredGroups.hasAny &&
+              (selectedCategory === 'All' || selectedCategory === 'Featured') && (
+                <div className="space-y-5 pt-1">
+                  {featuredGroups.sports.length > 0 && (
+                    <div className="space-y-2.5">
+                      <div className="flex items-center justify-between px-1">
+                        <h3 className="font-display text-sm sm:text-base font-semibold text-white">
+                          Featured Sports · Live Football & Cricket
+                        </h3>
+                        <button
+                          onClick={() => setSelectedCategory('Sports')}
+                          className="text-xs font-medium text-[#F97316] hover:text-[#FDBA74]"
+                        >
+                          All Sports
+                        </button>
+                      </div>
+                      <div className="flex items-stretch gap-3 overflow-x-auto no-scrollbar pb-1 snap-x">
+                        {featuredGroups.sports.map((ch) => {
+                          const st = statusCopy(reachability[ch.streamUrl]);
+                          const isSelected = activeChannel?.id === ch.id;
+                          return (
+                            <button
+                              key={`feat-sp-${ch.id}`}
+                              onClick={() => onSelectChannel(ch)}
+                              className={`snap-start fanta-card-lift shrink-0 w-[212px] text-left rounded-xl p-3 border flex items-center gap-3 ${
+                                isSelected
+                                  ? 'bg-[#1A1F2B] border-[#F97316]/75'
+                                  : 'bg-[#11151D] border-white/8 hover:border-white/22'
+                              }`}
+                            >
+                              {renderThumbnail(ch, 'w-12 h-10', 'text-[11px]')}
+                              <div className="min-w-0 flex-1">
+                                <p className="text-xs font-semibold text-white truncate">
+                                  {ch.name}
+                                </p>
+                                <p className={`text-[11px] truncate tabular-nums ${st.colorClass}`}>
+                                  {st.label}
+                                </p>
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+                    {[
+                      { label: 'Top Indian', cat: 'Indian' as TvFilterTab, items: featuredGroups.indian },
+                      { label: 'Top Kids', cat: 'Kids' as TvFilterTab, items: featuredGroups.kids },
+                      {
+                        label: 'Top Documentary',
+                        cat: 'Documentary' as TvFilterTab,
+                        items: featuredGroups.documentary,
+                      },
+                      { label: 'Top Islamic', cat: 'Islamic' as TvFilterTab, items: featuredGroups.islamic },
+                    ]
+                      .filter((grp) => grp.items.length > 0)
+                      .map((grp) => (
+                        <div
+                          key={grp.label}
+                          className="rounded-2xl bg-[#10141C] border border-white/8 p-3.5 space-y-2.5"
+                        >
+                          <div className="flex items-center justify-between px-1">
+                            <h3 className="font-display text-xs font-semibold uppercase tracking-wide text-slate-200">
+                              {grp.label}
+                            </h3>
+                            <button
+                              onClick={() => setSelectedCategory(grp.cat)}
+                              className="text-[11px] font-medium text-[#F97316] hover:text-[#FDBA74]"
+                            >
+                              View
+                            </button>
+                          </div>
+                          <div className="space-y-2">
+                            {grp.items.map((ch) => {
+                              const st = statusCopy(reachability[ch.streamUrl]);
+                              const isSelected = activeChannel?.id === ch.id;
+                              return (
+                                <button
+                                  key={`feat-${grp.label}-${ch.id}`}
+                                  onClick={() => onSelectChannel(ch)}
+                                  className={`w-full text-left rounded-xl p-2.5 border flex items-center gap-2.5 transition-colors ${
+                                    isSelected
+                                      ? 'bg-[#1A1F2B] border-[#F97316]/70'
+                                      : 'bg-[#151A24] border-white/6 hover:border-white/18'
+                                  }`}
+                                >
+                                  {renderThumbnail(ch, 'w-11 h-9', 'text-[10px]')}
+                                  <div className="min-w-0 flex-1">
+                                    <p className="text-xs font-semibold text-white truncate">
+                                      {ch.name}
+                                    </p>
+                                    <p
+                                      className={`text-[10px] truncate tabular-nums ${st.colorClass}`}
+                                    >
+                                      {isStcPriority(ch) ? 'STC · ' : ''}
+                                      {st.label}
+                                    </p>
+                                  </div>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      ))}
+                  </div>
+                </div>
+              )}
           </section>
         );
 
@@ -382,23 +640,17 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
         return (
           <section key={section.id} className="space-y-6">
             <div className="flex flex-col items-center gap-4">
-              <h2 className="font-display text-2xl font-semibold text-white text-center">
-                {section.title || 'All Channels'}
-              </h2>
-              <div className="flex flex-wrap items-center justify-center gap-1.5">
-                {CATEGORIES.map((cat) => (
-                  <button
-                    key={cat}
-                    onClick={() => setSelectedCategory(cat)}
-                    className={`px-4 py-2 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 min-h-[38px] ${
-                      selectedCategory === cat
-                        ? 'bg-[#F97316] text-white shadow-[0_8px_22px_-8px_rgba(249,115,22,0.7)]'
-                        : 'bg-[#131822] text-slate-300 hover:text-white hover:bg-[#1C2332]'
-                    }`}
-                  >
-                    {cat === 'Working' ? 'Healthy' : cat}
-                  </button>
-                ))}
+              <div className="flex items-center gap-3">
+                <h2 className="font-display text-2xl font-semibold text-white text-center">
+                  {selectedCategory === 'All'
+                    ? section.title || 'All Channels'
+                    : selectedCategory === 'Working'
+                      ? 'Healthy Channels'
+                      : `${selectedCategory} Channels`}
+                </h2>
+                <span className="text-xs text-slate-400 tabular-nums">
+                  ({filteredChannels.length})
+                </span>
               </div>
 
               {features.showSearchBar && (

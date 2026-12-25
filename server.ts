@@ -45,6 +45,7 @@ const VALID_CHANNEL_CATEGORIES: Set<ChannelCategory> = new Set([
   'Movies',
   'Entertainment',
   'Kids',
+  'Documentary',
   'Islamic',
   'Music',
   'International',
@@ -176,6 +177,44 @@ function loadDatabase(): FanTaDatabase {
             order: loadedChannels.length + idx + 1,
           })),
         ];
+        didMigrate = true;
+      }
+    }
+
+    // Add verified-online Documentary / Kids / Islamic / Sports channels from user-shared playlists
+    const existingChannelIds = new Set(loadedChannels.map((c) => c.id));
+    const pubSeeds = INITIAL_DATABASE.channels.filter(
+      (c) => c.id.startsWith('ch-pub-') && !existingChannelIds.has(c.id)
+    );
+    if (pubSeeds.length > 0) {
+      loadedChannels = [
+        ...loadedChannels,
+        ...pubSeeds.map((c, idx) => ({
+          ...c,
+          order: loadedChannels.length + idx + 1,
+        })),
+      ];
+      didMigrate = true;
+    }
+
+    // Add user-shared playlist sources if missing
+    const existingSiteIds = new Set(loadedSites.map((s) => s.id));
+    for (const seedSite of INITIAL_DATABASE.sites) {
+      if (
+        (seedSite.id === 'site-free-tv-iptv' ||
+          seedSite.id === 'site-nexonic-iptv' ||
+          seedSite.id === 'site-shovo-iptv') &&
+        !existingSiteIds.has(seedSite.id)
+      ) {
+        loadedSites.push({ ...seedSite });
+        didMigrate = true;
+      }
+    }
+
+    // Ensure Discovery Bangla is categorized under Documentary
+    for (const ch of loadedChannels) {
+      if (ch.id === 'ch-stc-131' && ch.category === 'International') {
+        ch.category = 'Documentary';
         didMigrate = true;
       }
     }
@@ -511,9 +550,128 @@ async function startServer() {
     history: boolean[];
     samplesMs: number[];
   };
-  let serverReachability: Record<string, ServerReachabilityEntry> = {};
-  const channelHealthMap = new Map<string, ChannelHealthStats>();
+  const HEALTH_FILE = path.resolve(DATA_DIR, 'channel-health.json');
+  const loadPersistedHealth = (): {
+    health: Map<string, ChannelHealthStats>;
+    reachability: Record<string, ServerReachabilityEntry>;
+  } => {
+    const health = new Map<string, ChannelHealthStats>();
+    let reachability: Record<string, ServerReachabilityEntry> = {};
+    try {
+      if (fs.existsSync(HEALTH_FILE)) {
+        const raw = JSON.parse(fs.readFileSync(HEALTH_FILE, 'utf8')) as {
+          stats?: Record<string, ChannelHealthStats>;
+          reachability?: Record<string, ServerReachabilityEntry>;
+        };
+        if (raw.stats && typeof raw.stats === 'object') {
+          for (const [k, v] of Object.entries(raw.stats)) {
+            if (v && Array.isArray(v.history) && Array.isArray(v.samplesMs)) {
+              health.set(k, v);
+            }
+          }
+        }
+        if (raw.reachability && typeof raw.reachability === 'object') {
+          reachability = raw.reachability;
+        }
+      }
+    } catch {
+      // ignore corrupted cache file
+    }
+    return { health, reachability };
+  };
+  const persistedHealth = loadPersistedHealth();
+  let serverReachability: Record<string, ServerReachabilityEntry> = persistedHealth.reachability;
+  const channelHealthMap = persistedHealth.health;
   let serverReachabilityRunning = false;
+
+  const savePersistedHealth = () => {
+    try {
+      ensureDataDir();
+      const statsObj: Record<string, ChannelHealthStats> = {};
+      for (const [k, v] of channelHealthMap.entries()) {
+        statsObj[k] = v;
+      }
+      const tmp = path.resolve(DATA_DIR, `channel-health.${process.pid}.tmp`);
+      if (!tmp.startsWith(DATA_DIR + path.sep) || !HEALTH_FILE.startsWith(DATA_DIR + path.sep)) return;
+      fs.writeFileSync(
+        tmp,
+        JSON.stringify({ stats: statsObj, reachability: serverReachability, updatedAt: Date.now() }),
+        'utf8'
+      );
+      fs.renameSync(tmp, HEALTH_FILE);
+    } catch {
+      // ignore disk write failure
+    }
+  };
+
+  const isStcServerChannel = (ch: TVChannel): boolean => {
+    const src = (ch.sourceName || '').toLowerCase();
+    const u = (ch.streamUrl || '').toLowerCase();
+    return ch.id.startsWith('ch-stc-') || src.includes('stc') || u.includes('stctvbd.com');
+  };
+
+  const isIndianChannel = (ch: TVChannel): boolean => {
+    const n = ch.name.toLowerCase();
+    return /(star jalsha|jalsha movies|zee bangla|colors bangla|star plus|colors|sony tv|star gold|zee cinema|colors cineplex|and picture|sony aath|sun bangla|enterr10)/.test(
+      n
+    );
+  };
+
+  const buildFeaturedLineup = () => {
+    const activeUnique: TVChannel[] = [];
+    const seenStream = new Set<string>();
+    for (const ch of db.channels) {
+      if (!ch.isActive || ch.kind === 'embed') continue;
+      if (seenStream.has(ch.streamUrl)) continue;
+      seenStream.add(ch.streamUrl);
+      activeUnique.push(ch);
+    }
+    const rank = (ch: TVChannel): number => {
+      const r = serverReachability[ch.streamUrl];
+      if (r?.status === 'working' && r.healthyLongtime) return 0;
+      if (r?.status === 'working') return 1;
+      if (r?.status === 'slow') return 2;
+      return 3;
+    };
+    const pickTop = (predicate: (ch: TVChannel) => boolean, limit: number): string[] => {
+      const candidates = activeUnique
+        .filter((ch) => predicate(ch) && rank(ch) <= 2)
+        .sort((a, b) => {
+          const ra = rank(a);
+          const rb = rank(b);
+          if (ra !== rb) return ra - rb;
+          // Prefer STC Flussonic channels first, then highest uptime, then lowest real latency
+          const sa = isStcServerChannel(a);
+          const sb = isStcServerChannel(b);
+          if (sa !== sb) return sa ? -1 : 1;
+          const ua = serverReachability[a.streamUrl]?.uptimePct ?? 0;
+          const ub = serverReachability[b.streamUrl]?.uptimePct ?? 0;
+          if (ua !== ub) return ub - ua;
+          const la = serverReachability[a.streamUrl]?.latencyMs ?? 99999;
+          const lb = serverReachability[b.streamUrl]?.latencyMs ?? 99999;
+          if (la !== lb) return la - lb;
+          return a.number - b.number;
+        });
+      return candidates.slice(0, limit).map((c) => c.id);
+    };
+    return {
+      sports: pickTop((c) => c.category === 'Sports', 12),
+      indian: pickTop((c) => isIndianChannel(c), 2),
+      kids: pickTop((c) => c.category === 'Kids', 2),
+      documentary: pickTop(
+        (c) =>
+          c.category === 'Documentary' ||
+          /(discovery|nat geo|bbc earth|history|documentary|cgtn doc)/i.test(c.name),
+        2
+      ),
+      islamic: pickTop(
+        (c) =>
+          c.category === 'Islamic' || /(azan|quran|iqraa|madani|peace tv|makkah|islamic)/i.test(c.name),
+        2
+      ),
+      updatedAt: Date.now(),
+    };
+  };
 
   const extractLastPlaylistEntry = (playlistText: string, baseUrl: string): string | null => {
     const lines = playlistText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
@@ -786,6 +944,7 @@ async function startServer() {
         if (serverReachability[u]) pruned[u] = serverReachability[u];
       }
       serverReachability = pruned;
+      savePersistedHealth();
     } finally {
       serverReachabilityRunning = false;
     }
@@ -796,7 +955,13 @@ async function startServer() {
     res.json({
       ...stripSecrets(db),
       reachability: serverReachability,
+      featured: buildFeaturedLineup(),
     });
+  });
+
+  app.get('/api/tv/featured', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(buildFeaturedLineup());
   });
 
   // Export working playable channels as standard M3U8 playlist for VLC / TiviMate / Android TV
@@ -1472,8 +1637,17 @@ async function startServer() {
         }
         return true;
       });
-      // Capture sequentially / low impact (max 12 per pass) so streaming CPU stays near 0%
-      for (const ch of onlineChannels.slice(0, 12)) {
+      // Prioritize STC Flussonic healthy channels first so the main grid gets live broadcast thumbnails rapidly
+      onlineChannels.sort((a, b) => {
+        const sa = isStcServerChannel(a);
+        const sb = isStcServerChannel(b);
+        if (sa !== sb) return sa ? -1 : 1;
+        const la = serverReachability[a.streamUrl]?.latencyMs ?? 99999;
+        const lb = serverReachability[b.streamUrl]?.latencyMs ?? 99999;
+        return la - lb;
+      });
+      // Capture sequentially / low impact (up to 30 per pass) so streaming CPU stays near 0%
+      for (const ch of onlineChannels.slice(0, 30)) {
         await captureTvSnapshotWithFfmpeg(ch);
       }
     } finally {
