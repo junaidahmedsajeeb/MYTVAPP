@@ -2603,6 +2603,355 @@ async function startServer() {
     });
   });
 
+  // SSRF-safe Direct Media Stream & Download URL Resolver for FTP / Movie Detail Pages
+  interface ResolvedMediaSource {
+    url: string;
+    label: string;
+    format: string;
+    kind: 'video' | 'hls' | 'download';
+    size?: string;
+    isBrowserFriendly: boolean;
+  }
+
+  interface ResolvedMediaPayload {
+    ok: boolean;
+    pageUrl: string;
+    title?: string;
+    posterUrl?: string;
+    size?: string;
+    sources: ResolvedMediaSource[];
+    downloadUrl?: string;
+    trailerEmbedUrl?: string;
+    blockedEmbed?: boolean;
+    note?: string;
+    resolvedAt: number;
+  }
+
+  const resolveMediaCache = new Map<string, ResolvedMediaPayload>();
+  const RESOLVE_MEDIA_TTL_MS = 5 * 60 * 1000;
+  const MEDIA_FILE_EXT_RE = /\.(mp4|m4v|webm|mkv|m3u8|avi|mov|flv)(\?|$|#)/i;
+
+  const isAllowedCatalogPageHost = (hostname: string): boolean => {
+    const h = hostname.toLowerCase().replace(/^www\./, '');
+    for (const site of db.sites) {
+      if (!site.isActive) continue;
+      const urls = [site.url, ...(site.backupUrls || [])];
+      for (const u of urls) {
+        try {
+          const baseHost = new URL(u).hostname.toLowerCase().replace(/^www\./, '');
+          if (h === baseHost || h.endsWith('.' + baseHost)) return true;
+        } catch {
+          // ignore
+        }
+      }
+    }
+    return false;
+  };
+
+  const extractFormatFromUrl = (rawUrl: string): string => {
+    const match = rawUrl.match(/\.(mp4|m4v|webm|mkv|m3u8|avi|mov|flv)(\?|$|#)/i);
+    return match ? match[1].toUpperCase() : 'FILE';
+  };
+
+  const isBrowserFriendlyFormat = (fmt: string): boolean => {
+    const f = fmt.toUpperCase();
+    return f === 'MP4' || f === 'M4V' || f === 'WEBM' || f === 'M3U8';
+  };
+
+  const normalizeMediaAbsUrl = (raw: string, baseUrl: string): string | null => {
+    const cleaned = raw
+      .replace(/&amp;/gi, '&')
+      .replace(/\\\//g, '/')
+      .replace(/\\u0026/gi, '&')
+      .trim();
+    if (!cleaned || cleaned.startsWith('javascript:') || cleaned.startsWith('mailto:') || cleaned.startsWith('#')) {
+      return null;
+    }
+    try {
+      const abs = new URL(cleaned, baseUrl).toString();
+      return isSafeHttpUrl(abs) ? abs : null;
+    } catch {
+      return null;
+    }
+  };
+
+  const labelForMediaUrl = (rawUrl: string, fmt: string, rawSize?: string): string => {
+    const decoded = (() => {
+      try {
+        return decodeURIComponent(rawUrl);
+      } catch {
+        return rawUrl;
+      }
+    })();
+    const qual = extractQualityTag(decoded);
+    const parts: string[] = [];
+    if (qual) parts.push(qual);
+    parts.push(fmt);
+    if (rawSize) parts.push(rawSize);
+    return parts.join(' · ') || `${fmt} Stream`;
+  };
+
+  app.get('/api/catalog/resolve-media', async (req, res) => {
+    const rawTarget = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+    if (!rawTarget || !isSafeHttpUrl(rawTarget)) {
+      res.status(400).json({ ok: false, error: 'Valid http(s) URL is required.' });
+      return;
+    }
+
+    let parsed: URL;
+    try {
+      parsed = new URL(rawTarget);
+    } catch {
+      res.status(400).json({ ok: false, error: 'Invalid URL.' });
+      return;
+    }
+
+    if (!isAllowedCatalogPageHost(parsed.hostname)) {
+      res.status(403).json({ ok: false, error: 'Host is not in the registered FTP server list.' });
+      return;
+    }
+
+    const allowBdixScrape = process.env.ALLOW_BDIX_SCRAPE === 'true';
+    const directFileMatch = parsed.pathname.match(MEDIA_FILE_EXT_RE);
+
+    // If URL is already a direct video file on a registered server, return immediately
+    if (directFileMatch) {
+      const fmt = directFileMatch[1].toUpperCase();
+      const kind: 'video' | 'hls' = fmt === 'M3U8' ? 'hls' : 'video';
+      const directPayload: ResolvedMediaPayload = {
+        ok: true,
+        pageUrl: parsed.toString(),
+        sources: [
+          {
+            url: parsed.toString(),
+            label: labelForMediaUrl(parsed.toString(), fmt),
+            format: fmt,
+            kind,
+            isBrowserFriendly: isBrowserFriendlyFormat(fmt),
+          },
+        ],
+        downloadUrl: parsed.toString(),
+        resolvedAt: Date.now(),
+      };
+      res.json(directPayload);
+      return;
+    }
+
+    const cacheKey = parsed.toString();
+    const cached = resolveMediaCache.get(cacheKey);
+    if (cached && Date.now() - cached.resolvedAt < RESOLVE_MEDIA_TTL_MS && req.query.force !== '1') {
+      res.json(cached);
+      return;
+    }
+
+    if (!allowBdixScrape && isPrivateOrLocalHostname(parsed.hostname)) {
+      res.json({
+        ok: true,
+        pageUrl: cacheKey,
+        sources: [],
+        downloadUrl: cacheKey,
+        note: 'This is a private BDIX LAN server. Open it directly from your home/ISP network to play or download.',
+        resolvedAt: Date.now(),
+      } satisfies ResolvedMediaPayload);
+      return;
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8500);
+    try {
+      const resp = await fetch(parsed.toString(), {
+        redirect: 'follow',
+        signal: controller.signal,
+        headers: {
+          'User-Agent':
+            'Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36',
+          Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+          Referer: `${parsed.origin}/`,
+        },
+      });
+
+      const xfo = (resp.headers.get('x-frame-options') || '').toLowerCase();
+      const csp = (resp.headers.get('content-security-policy') || '').toLowerCase();
+      const blockedEmbed =
+        xfo.includes('deny') || xfo.includes('sameorigin') || csp.includes('frame-ancestors');
+
+      // Handle server redirecting straight to a binary video stream
+      const ctype = (resp.headers.get('content-type') || '').toLowerCase();
+      if (ctype.startsWith('video/') || ctype.includes('mpegurl')) {
+        const finalUrl = resp.url || cacheKey;
+        const fmt = ctype.includes('mpegurl') ? 'M3U8' : extractFormatFromUrl(finalUrl);
+        const payload: ResolvedMediaPayload = {
+          ok: true,
+          pageUrl: cacheKey,
+          sources: [
+            {
+              url: finalUrl,
+              label: labelForMediaUrl(finalUrl, fmt),
+              format: fmt,
+              kind: fmt === 'M3U8' ? 'hls' : 'video',
+              isBrowserFriendly: isBrowserFriendlyFormat(fmt),
+            },
+          ],
+          downloadUrl: finalUrl,
+          blockedEmbed,
+          resolvedAt: Date.now(),
+        };
+        resolveMediaCache.set(cacheKey, payload);
+        res.json(payload);
+        return;
+      }
+
+      if (!resp.ok) {
+        res.json({
+          ok: false,
+          pageUrl: cacheKey,
+          sources: [],
+          blockedEmbed,
+          note: `Server returned status ${resp.status}. Try opening in your browser or switching mirrors.`,
+          resolvedAt: Date.now(),
+        } satisfies ResolvedMediaPayload);
+        return;
+      }
+
+      const finalPageUrl = resp.url || cacheKey;
+      const html = (await resp.text()).slice(0, 450_000);
+      const seenSources = new Set<string>();
+      const sources: ResolvedMediaSource[] = [];
+      let downloadEndpointUrl: string | undefined;
+
+      // Extract primary page title, poster & first movie size label
+      const titleMatch =
+        html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i) ||
+        html.match(/<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i) ||
+        html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+      const pageTitle = titleMatch?.[1]
+        ? sanitizeText(
+            titleMatch[1]
+              .replace(/<[^>]+>/g, ' ')
+              .replace(/&amp;/gi, '&')
+              .replace(/&#39;|&#8217;/gi, "'"),
+            120
+          )
+        : undefined;
+
+      const posterMatch =
+        html.match(/<video[^>]+poster=["']([^"']+)["']/i) ||
+        html.match(/<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']/i);
+      const absPoster = posterMatch?.[1] ? normalizeMediaAbsUrl(posterMatch[1], finalPageUrl) : null;
+      const sizeMatch = html.match(/\b(\d+(?:\.\d{1,2})?\s*(?:GB|MB))\b/i);
+      const detectedSize = sizeMatch?.[1]?.toUpperCase();
+
+      const addSource = (rawUrl: string, forceKind?: 'video' | 'hls' | 'download', customLabel?: string) => {
+        const abs = normalizeMediaAbsUrl(rawUrl, finalPageUrl);
+        if (!abs || seenSources.has(abs)) return;
+        const fmt = extractFormatFromUrl(abs);
+        if (forceKind === 'download') {
+          if (!downloadEndpointUrl) downloadEndpointUrl = abs;
+          return;
+        }
+        if (!MEDIA_FILE_EXT_RE.test(abs)) return;
+        // Skip tiny trailer/promo assets when direct movie links exist
+        const kind: 'video' | 'hls' = fmt === 'M3U8' ? 'hls' : 'video';
+        seenSources.add(abs);
+        sources.push({
+          url: abs,
+          label: customLabel || labelForMediaUrl(abs, fmt, sources.length === 0 ? detectedSize : undefined),
+          format: fmt,
+          kind,
+          size: sources.length === 0 ? detectedSize : undefined,
+          isBrowserFriendly: isBrowserFriendlyFormat(fmt),
+        });
+      };
+
+      // 1) <video src="..."> and <source src="...">
+      const videoSrcRe = /<(?:video|source)[^>]+src=["']([^"']+)["'][^>]*>/gi;
+      let vm: RegExpExecArray | null;
+      while ((vm = videoSrcRe.exec(html)) !== null) {
+        addSource(vm[1]);
+      }
+
+      // 2) Direct anchor links to media files or dedicated /Download/ endpoints
+      const hrefRe = /<a\s+[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
+      let hm: RegExpExecArray | null;
+      while ((hm = hrefRe.exec(html)) !== null) {
+        const rawHref = hm[1];
+        const innerText = hm[2].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+        if (MEDIA_FILE_EXT_RE.test(rawHref)) {
+          addSource(rawHref);
+        } else if (
+          /\/movie\/download\/\d+|class=["'][^"']*download-button/i.test(hm[0]) ||
+          (/^download(\s+movie|\s+now|\s+file)?$/i.test(innerText) && !/app|apk/i.test(innerText))
+        ) {
+          addSource(rawHref, 'download');
+        }
+      }
+
+      // 3) Inline script URLs (handles JS players & JSON configs)
+      if (sources.length === 0) {
+        const scriptUrlRe = /["'](https?:\/\/[^"'\s<>]+\.(?:mp4|m4v|webm|mkv|m3u8)(?:\?[^"'\s<>]*)?)["']/gi;
+        let sm: RegExpExecArray | null;
+        while ((sm = scriptUrlRe.exec(html)) !== null && sources.length < 8) {
+          addSource(sm[1]);
+        }
+      }
+
+      // 4) Optional trailer embed (YouTube only, safe allowlist)
+      let trailerEmbedUrl: string | undefined;
+      const iframeRe = /<iframe[^>]+src=["']([^"']+)["']/gi;
+      let im: RegExpExecArray | null;
+      while ((im = iframeRe.exec(html)) !== null) {
+        const abs = normalizeMediaAbsUrl(im[1], finalPageUrl);
+        if (abs && /^https:\/\/(www\.)?(youtube\.com|youtube-nocookie\.com)\/embed\//i.test(abs)) {
+          trailerEmbedUrl = abs;
+          break;
+        }
+      }
+
+      // Sort browser-friendly formats (MP4/M3U8/WEBM) before MKV/AVI so inline playback succeeds first!
+      sources.sort((a, b) => Number(b.isBrowserFriendly) - Number(a.isBrowserFriendly));
+
+      const primaryDownload =
+        sources.find((s) => s.kind === 'video')?.url || downloadEndpointUrl || undefined;
+
+      const payload: ResolvedMediaPayload = {
+        ok: true,
+        pageUrl: finalPageUrl,
+        title: pageTitle,
+        posterUrl: absPoster ? toProxiedPosterUrl(absPoster) : undefined,
+        size: detectedSize,
+        sources: sources.slice(0, 8),
+        downloadUrl: primaryDownload,
+        trailerEmbedUrl,
+        blockedEmbed,
+        note:
+          sources.length === 0
+            ? blockedEmbed
+              ? 'This portal blocks embedded viewing. Open it directly in your browser to watch or download.'
+              : 'No direct video file link was found on this page. Open the portal page to choose a server or download.'
+            : undefined,
+        resolvedAt: Date.now(),
+      };
+
+      if (resolveMediaCache.size > 200) {
+        const firstKey = resolveMediaCache.keys().next().value;
+        if (firstKey) resolveMediaCache.delete(firstKey);
+      }
+      resolveMediaCache.set(cacheKey, payload);
+      res.json(payload);
+    } catch {
+      res.json({
+        ok: false,
+        pageUrl: cacheKey,
+        sources: [],
+        downloadUrl: cacheKey,
+        note: 'Could not reach the movie page right now. Try opening directly in your browser or check your BDIX connection.',
+        resolvedAt: Date.now(),
+      } satisfies ResolvedMediaPayload);
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+
   // Server-side reachability check strictly for PUBLIC hosts (private BDIX IPs checked by browser directly)
   app.post('/api/check-public-urls', async (req, res) => {
     const urls = Array.isArray(req.body?.urls) ? req.body.urls.slice(0, 30) : [];

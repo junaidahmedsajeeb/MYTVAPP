@@ -11,6 +11,7 @@ import type {
   ChannelCategory,
   FeaturedLineup,
   HomeSectionConfig,
+  MediaCatalogItem,
   PlayerMode,
   ReachabilityResult,
   TVChannel,
@@ -43,6 +44,7 @@ interface LiveTvViewProps {
   featured?: FeaturedLineup | null;
   isPlayerSuspended?: boolean;
   onOpenFtpTab?: () => void;
+  onPlayDirect?: (item: MediaCatalogItem) => void;
 }
 
 function isSafeExternalUrl(raw?: string): boolean {
@@ -242,6 +244,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
   featured,
   isPlayerSuspended = false,
   onOpenFtpTab,
+  onPlayDirect,
 }) => {
   const features = { ...DEFAULT_FEATURES, ...(settings.features || {}) };
   const orderedSections = useMemo(() => {
@@ -927,6 +930,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
               sites={sites}
               reachability={reachability}
               onOpenPortalModal={onOpenPortalModal}
+              onPlayDirect={onPlayDirect}
             />
           </section>
         );

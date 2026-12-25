@@ -4,6 +4,7 @@ import { FanTaLogo } from './components/FanTaLogo.tsx';
 import { FanTaPlayer } from './components/FanTaPlayer.tsx';
 import { FtpHubView } from './components/FtpHubView.tsx';
 import { LiveTvView } from './components/LiveTvView.tsx';
+import { MediaPlayerModal } from './components/MediaPlayerModal.tsx';
 import { PortalViewerModal } from './components/PortalViewerModal.tsx';
 import { SavedAndApkView } from './components/SavedAndApkView.tsx';
 
@@ -20,6 +21,7 @@ import type {
   BdixSite,
   FeaturedLineup,
   M3uPlaylistSource,
+  MediaCatalogItem,
   PlayerMode,
   ReachabilityResult,
   TVChannel,
@@ -63,6 +65,7 @@ export default function App() {
   );
   const [playerMode, setPlayerMode] = useState<PlayerMode>('inline');
   const [openPortal, setOpenPortal] = useState<{ site: BdixSite; initialUrl?: string } | null>(null);
+  const [activeMedia, setActiveMedia] = useState<MediaCatalogItem | null>(null);
 
   // Admin auth token held strictly in memory (never stored in localStorage)
   const [adminToken, setAdminToken] = useState<string | null>(null);
@@ -553,8 +556,9 @@ export default function App() {
             onAutoNextOffline={handleAutoNextOffline}
             settings={settings}
             featured={featured}
-            isPlayerSuspended={Boolean(openPortal)}
+            isPlayerSuspended={Boolean(openPortal) || Boolean(activeMedia)}
             onOpenFtpTab={() => switchTab('ftp')}
+            onPlayDirect={(item) => setActiveMedia(item)}
           />
         )}
 
@@ -564,7 +568,10 @@ export default function App() {
             reachability={reachability}
             isScanning={isScanning}
             onScanNow={() => void runScan()}
-            onOpenInside={(site) => setOpenPortal({ site, initialUrl: site.url })}
+            onOpenInside={(site, initialUrl) =>
+              setOpenPortal({ site, initialUrl: initialUrl || site.url })
+            }
+            onPlayDirect={(item) => setActiveMedia(item)}
             autoSortReachable={autoSortReachable}
             onToggleAutoSort={() => setAutoSortReachable((v) => !v)}
           />
@@ -620,9 +627,17 @@ export default function App() {
           onStreamErrorReport={handleStreamErrorReport}
           onStreamLatencyReport={handleStreamLatencyReport}
           onAutoNextOffline={handleAutoNextOffline}
-          isSuspended={Boolean(openPortal)}
+          isSuspended={Boolean(openPortal) || Boolean(activeMedia)}
         />
       )}
+
+      {/* Direct In-App Movie & FTP Video Player + Downloader */}
+      <MediaPlayerModal
+        item={activeMedia}
+        site={activeMedia ? sites.find((s) => s.id === activeMedia.siteId) || null : null}
+        onClose={() => setActiveMedia(null)}
+        onOpenPortalFallback={(site, initialUrl) => setOpenPortal({ site, initialUrl })}
+      />
 
       {/* Inside-App BDIX Portal & Movie Viewer */}
       <PortalViewerModal
