@@ -198,6 +198,8 @@
 /* Edge-to-edge native fullscreen player viewport (Android, Chrome, Desktop, Smart TV) */
 .fanta-fullscreen-viewport:fullscreen,
 .fanta-fullscreen-viewport:-webkit-full-screen {
+  position: fixed !important;
+  inset: 0 !important;
   width: 100vw !important;
   height: 100vh !important;
   height: 100dvh !important;
@@ -208,9 +210,21 @@
   border: 0 !important;
   border-radius: 0 !important;
   background-color: #000000 !important;
-  display: flex !important;
-  align-items: center !important;
-  justify-content: center !important;
+  overflow: hidden !important;
+}
+
+.fanta-fullscreen-viewport:fullscreen > video,
+.fanta-fullscreen-viewport:-webkit-full-screen > video,
+.fanta-fullscreen-viewport:fullscreen > iframe,
+.fanta-fullscreen-viewport:-webkit-full-screen > iframe {
+  position: absolute !important;
+  inset: 0 !important;
+  width: 100% !important;
+  height: 100% !important;
+  max-width: none !important;
+  max-height: none !important;
+  margin: 0 !important;
+  padding: 0 !important;
 }
 
 @media (prefers-reduced-motion: reduce) {

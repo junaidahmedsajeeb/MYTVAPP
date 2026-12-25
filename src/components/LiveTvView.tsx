@@ -500,31 +500,46 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
                   </button>
                 )}
               </div>
-              <div className="flex items-center gap-2.5 sm:gap-3 overflow-x-auto no-scrollbar touch-scroll pb-2 snap-x">
+              <div className="flex items-stretch gap-2 sm:gap-2.5 overflow-x-auto no-scrollbar touch-scroll pb-1.5 snap-x">
                 {railChannels.map((ch) => {
                   const isSelected = activeChannel?.id === ch.id;
-                  const st = statusCopy(reachability[ch.streamUrl]);
+                  const reach = reachability[ch.streamUrl];
+                  const st = statusCopy(reach);
+                  const dotColor =
+                    reach?.status === 'working'
+                      ? 'bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.85)]'
+                      : reach?.status === 'slow'
+                        ? 'bg-amber-400'
+                        : reach?.status === 'unreachable'
+                          ? 'bg-rose-500'
+                          : 'bg-slate-500';
                   return (
                     <button
                       key={ch.id}
                       onClick={() => onSelectChannel(ch)}
-                      className={`snap-start fanta-card-lift shrink-0 w-[236px] text-left rounded-xl p-3 border flex items-center gap-3 ${
+                      className={`snap-start fanta-card-lift shrink-0 w-[92px] sm:w-[106px] lg:w-[116px] rounded-2xl p-1.5 sm:p-2 border flex flex-col items-center gap-1.5 text-center transition-all ${
                         isSelected
-                          ? 'bg-[#1A1F2B] border-[#F97316]/75'
-                          : 'bg-[#11151D] border-white/8 hover:border-white/22'
+                          ? 'bg-[#1A1F2B] border-[#F97316] shadow-[0_0_16px_-6px_rgba(249,115,22,0.55)]'
+                          : 'bg-[#11151D] border-white/8 hover:border-white/24 hover:bg-[#161C27]'
                       }`}
                     >
-                      {renderThumbnail(ch, 'w-14 h-11', 'text-xs')}
-                      <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="relative w-full aspect-[16/11] rounded-xl overflow-hidden">
+                        {renderThumbnail(ch, 'w-full h-full !rounded-xl', 'text-[11px]')}
+                        <span
+                          aria-hidden="true"
+                          className={`absolute top-1 right-1 w-2 h-2 rounded-full ring-2 ring-[#0D1117] ${dotColor}`}
+                        />
+                      </div>
+                      <div className="w-full min-w-0 space-y-0.5 px-0.5 pb-0.5">
                         <p
-                          className={`text-[13px] font-semibold truncate ${
+                          className={`text-[11px] font-semibold leading-tight truncate ${
                             isSelected ? 'text-[#FDBA74]' : 'text-white'
                           }`}
                         >
                           {ch.name}
                         </p>
-                        <p className={`text-[11px] truncate tabular-nums ${st.colorClass}`}>
-                          CH {String(ch.number).padStart(2, '0')} · {st.label}
+                        <p className={`text-[9.5px] leading-tight truncate tabular-nums ${st.colorClass}`}>
+                          {reach?.latencyMs ? `${reach.latencyMs} ms` : `CH ${String(ch.number).padStart(2, '0')}`}
                         </p>
                       </div>
                     </button>
@@ -533,44 +548,63 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
               </div>
             </div>
 
-            {/* Dynamic Server-Verified Featured Showcase (Sports + 2 Indian + 2 Kids + 2 Doc + 2 Islamic) */}
+            {/* Dynamic Server-Verified Featured Showcase (Mini-Square Smooth Box Tiles) */}
             {featuredGroups.hasAny &&
               (selectedCategory === 'All' || selectedCategory === 'Featured') && (
-                <div className="space-y-5 pt-1">
+                <div className="space-y-4 pt-0.5">
                   {featuredGroups.sports.length > 0 && (
-                    <div className="space-y-2.5">
-                      <div className="flex items-center justify-between px-1">
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between px-0.5">
                         <h3 className="font-display text-sm sm:text-base font-semibold text-white">
                           Featured Sports · Live Football & Cricket
                         </h3>
                         <button
                           onClick={() => setSelectedCategory('Sports')}
-                          className="text-xs font-medium text-[#F97316] hover:text-[#FDBA74]"
+                          className="text-xs font-medium text-[#F97316] hover:text-[#FDBA74] whitespace-nowrap"
                         >
                           All Sports
                         </button>
                       </div>
-                      <div className="flex items-stretch gap-3 overflow-x-auto no-scrollbar pb-1 snap-x">
+                      <div className="flex items-stretch gap-2 sm:gap-2.5 overflow-x-auto no-scrollbar touch-scroll pb-1 snap-x">
                         {featuredGroups.sports.map((ch) => {
-                          const st = statusCopy(reachability[ch.streamUrl]);
+                          const reach = reachability[ch.streamUrl];
+                          const st = statusCopy(reach);
                           const isSelected = activeChannel?.id === ch.id;
+                          const dotColor =
+                            reach?.status === 'working'
+                              ? 'bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.85)]'
+                              : reach?.status === 'slow'
+                                ? 'bg-amber-400'
+                                : reach?.status === 'unreachable'
+                                  ? 'bg-rose-500'
+                                  : 'bg-slate-500';
                           return (
                             <button
                               key={`feat-sp-${ch.id}`}
                               onClick={() => onSelectChannel(ch)}
-                              className={`snap-start fanta-card-lift shrink-0 w-[212px] text-left rounded-xl p-3 border flex items-center gap-3 ${
+                              className={`snap-start fanta-card-lift shrink-0 w-[92px] sm:w-[106px] lg:w-[116px] rounded-2xl p-1.5 sm:p-2 border flex flex-col items-center gap-1.5 text-center transition-all ${
                                 isSelected
-                                  ? 'bg-[#1A1F2B] border-[#F97316]/75'
-                                  : 'bg-[#11151D] border-white/8 hover:border-white/22'
+                                  ? 'bg-[#1A1F2B] border-[#F97316] shadow-[0_0_16px_-6px_rgba(249,115,22,0.55)]'
+                                  : 'bg-[#11151D] border-white/8 hover:border-white/24 hover:bg-[#161C27]'
                               }`}
                             >
-                              {renderThumbnail(ch, 'w-12 h-10', 'text-[11px]')}
-                              <div className="min-w-0 flex-1">
-                                <p className="text-xs font-semibold text-white truncate">
+                              <div className="relative w-full aspect-[16/11] rounded-xl overflow-hidden">
+                                {renderThumbnail(ch, 'w-full h-full !rounded-xl', 'text-[11px]')}
+                                <span
+                                  aria-hidden="true"
+                                  className={`absolute top-1 right-1 w-2 h-2 rounded-full ring-2 ring-[#0D1117] ${dotColor}`}
+                                />
+                              </div>
+                              <div className="w-full min-w-0 space-y-0.5 px-0.5 pb-0.5">
+                                <p
+                                  className={`text-[11px] font-semibold leading-tight truncate ${
+                                    isSelected ? 'text-[#FDBA74]' : 'text-white'
+                                  }`}
+                                >
                                   {ch.name}
                                 </p>
-                                <p className={`text-[11px] truncate tabular-nums ${st.colorClass}`}>
-                                  {st.label}
+                                <p className={`text-[9.5px] leading-tight truncate tabular-nums ${st.colorClass}`}>
+                                  {reach?.latencyMs ? `${reach.latencyMs} ms` : st.label}
                                 </p>
                               </div>
                             </button>
@@ -580,58 +614,74 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
                     </div>
                   )}
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+                  <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3">
                     {[
                       { label: 'Top Indian', cat: 'Indian' as TvFilterTab, items: featuredGroups.indian },
                       { label: 'Top Kids', cat: 'Kids' as TvFilterTab, items: featuredGroups.kids },
                       {
-                        label: 'Top Documentary',
+                        label: 'Documentary',
                         cat: 'Documentary' as TvFilterTab,
                         items: featuredGroups.documentary,
                       },
-                      { label: 'Top Islamic', cat: 'Islamic' as TvFilterTab, items: featuredGroups.islamic },
+                      { label: 'Islamic', cat: 'Islamic' as TvFilterTab, items: featuredGroups.islamic },
                     ]
                       .filter((grp) => grp.items.length > 0)
                       .map((grp) => (
                         <div
                           key={grp.label}
-                          className="rounded-2xl bg-[#10141C] border border-white/8 p-3.5 space-y-2.5"
+                          className="rounded-2xl bg-[#10141C] border border-white/8 p-2.5 sm:p-3 space-y-2"
                         >
-                          <div className="flex items-center justify-between px-1">
-                            <h3 className="font-display text-xs font-semibold uppercase tracking-wide text-slate-200">
+                          <div className="flex items-center justify-between gap-1 px-0.5">
+                            <h3 className="font-display text-[11px] sm:text-xs font-semibold uppercase tracking-wide text-slate-200 truncate">
                               {grp.label}
                             </h3>
                             <button
                               onClick={() => setSelectedCategory(grp.cat)}
-                              className="text-[11px] font-medium text-[#F97316] hover:text-[#FDBA74]"
+                              className="text-[10.5px] font-medium text-[#F97316] hover:text-[#FDBA74] shrink-0"
                             >
                               View
                             </button>
                           </div>
-                          <div className="space-y-2">
+                          <div className="grid grid-cols-2 gap-1.5 sm:gap-2">
                             {grp.items.map((ch) => {
-                              const st = statusCopy(reachability[ch.streamUrl]);
+                              const reach = reachability[ch.streamUrl];
+                              const st = statusCopy(reach);
                               const isSelected = activeChannel?.id === ch.id;
+                              const dotColor =
+                                reach?.status === 'working'
+                                  ? 'bg-emerald-400 shadow-[0_0_5px_rgba(52,211,153,0.8)]'
+                                  : reach?.status === 'slow'
+                                    ? 'bg-amber-400'
+                                    : reach?.status === 'unreachable'
+                                      ? 'bg-rose-500'
+                                      : 'bg-slate-500';
                               return (
                                 <button
                                   key={`feat-${grp.label}-${ch.id}`}
                                   onClick={() => onSelectChannel(ch)}
-                                  className={`w-full text-left rounded-xl p-2.5 border flex items-center gap-2.5 transition-colors ${
+                                  className={`fanta-card-lift w-full rounded-xl p-1.5 border flex flex-col items-center gap-1 text-center transition-all ${
                                     isSelected
-                                      ? 'bg-[#1A1F2B] border-[#F97316]/70'
-                                      : 'bg-[#151A24] border-white/6 hover:border-white/18'
+                                      ? 'bg-[#1A1F2B] border-[#F97316]'
+                                      : 'bg-[#151A24] border-white/6 hover:border-white/20 hover:bg-[#1B2230]'
                                   }`}
                                 >
-                                  {renderThumbnail(ch, 'w-11 h-9', 'text-[10px]')}
-                                  <div className="min-w-0 flex-1">
-                                    <p className="text-xs font-semibold text-white truncate">
+                                  <div className="relative w-full aspect-[16/11] rounded-lg overflow-hidden">
+                                    {renderThumbnail(ch, 'w-full h-full !rounded-lg', 'text-[10px]')}
+                                    <span
+                                      aria-hidden="true"
+                                      className={`absolute top-1 right-1 w-1.5 h-1.5 rounded-full ring-1 ring-[#0D1117] ${dotColor}`}
+                                    />
+                                  </div>
+                                  <div className="w-full min-w-0 px-0.5">
+                                    <p
+                                      className={`text-[10px] sm:text-[11px] font-semibold leading-tight truncate ${
+                                        isSelected ? 'text-[#FDBA74]' : 'text-white'
+                                      }`}
+                                    >
                                       {ch.name}
                                     </p>
-                                    <p
-                                      className={`text-[10px] truncate tabular-nums ${st.colorClass}`}
-                                    >
-                                      {isStcPriority(ch) ? 'STC · ' : ''}
-                                      {st.label}
+                                    <p className={`text-[9px] leading-tight truncate tabular-nums ${st.colorClass}`}>
+                                      {reach?.latencyMs ? `${reach.latencyMs} ms` : st.label}
                                     </p>
                                   </div>
                                 </button>

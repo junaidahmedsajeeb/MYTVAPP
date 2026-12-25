@@ -51,9 +51,9 @@ interface FanTaPlayerProps {
 }
 
 const ZOOM_OPTIONS: { id: ZoomMode; label: string }[] = [
+  { id: 'cover', label: 'Full' },
+  { id: '16:9', label: 'Stretch' },
   { id: 'fit', label: 'Fit' },
-  { id: 'cover', label: 'Fill' },
-  { id: '16:9', label: '16:9' },
   { id: '4:3', label: '4:3' },
   { id: 'zoom125', label: '1.25×' },
   { id: 'zoom150', label: '1.5×' },
@@ -132,6 +132,7 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
   const [duration, setDuration] = useState(0);
   const [isLive, setIsLive] = useState(false);
   const [zoomMode, setZoomMode] = useState<ZoomMode>(defaultZoom);
+  const [fsZoomOverride, setFsZoomOverride] = useState<ZoomMode | null>(null);
   const [speedIdx, setSpeedIdx] = useState(1);
   const [controlsVisible, setControlsVisible] = useState(true);
   const [swipeFeedback, setSwipeFeedback] = useState<string | null>(null);
@@ -169,7 +170,7 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
       if (isPlaying && !isEmbed) {
         setControlsVisible(false);
       }
-    }, 3400);
+    }, 2400);
   }, [isPlaying, isEmbed]);
 
   const showFeedback = useCallback((label: string) => {
@@ -739,9 +740,14 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
   };
 
   const cycleZoom = () => {
-    const idx = ZOOM_OPTIONS.findIndex((z) => z.id === zoomMode);
+    const activeZoom = isExpanded ? fsZoomOverride ?? 'cover' : zoomMode;
+    const idx = ZOOM_OPTIONS.findIndex((z) => z.id === activeZoom);
     const next = ZOOM_OPTIONS[(idx + 1) % ZOOM_OPTIONS.length];
-    setZoomMode(next.id);
+    if (isExpanded) {
+      setFsZoomOverride(next.id);
+    } else {
+      setZoomMode(next.id);
+    }
     showFeedback(`View: ${next.label}`);
   };
 
@@ -907,12 +913,19 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
 
   if (!channel || mode === 'hidden') return null;
 
+  const isMini = mode === 'mini';
+  const isMax = mode === 'max';
+  const isExpanded = isMax || isFullscreen;
+  const applyCssLandscape = isExpanded && forceLandscape && isPortraitViewport;
+  // Default fullscreen to edge-to-edge Cover (zero black bars); allow manual override via Full/Stretch/Fit button
+  const effectiveZoom: ZoomMode = isExpanded ? fsZoomOverride ?? 'cover' : zoomMode;
+
   const videoTransformClass = (() => {
-    switch (zoomMode) {
+    switch (effectiveZoom) {
       case 'cover':
         return 'object-cover scale-100';
       case '16:9':
-        return 'object-fill';
+        return 'object-fill scale-100';
       case '4:3':
         return 'object-contain scale-x-75';
       case 'zoom125':
@@ -924,11 +937,6 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
     }
   })();
 
-  const isMini = mode === 'mini';
-  const isMax = mode === 'max';
-  const isExpanded = isMax || isFullscreen;
-  const applyCssLandscape = isExpanded && forceLandscape && isPortraitViewport;
-
   const wrapperClasses = isMini
     ? 'fixed bottom-[72px] right-3 lg:bottom-6 lg:right-6 z-50 w-[280px] sm:w-[340px] rounded-2xl overflow-hidden bg-[#0D1117] border border-white/15 shadow-2xl shadow-black/80'
     : isMax
@@ -936,8 +944,8 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
       : 'relative w-full rounded-none sm:rounded-2xl overflow-hidden bg-[#0D1117] border-y sm:border border-white/10';
 
   const viewportClasses = applyCssLandscape
-    ? 'fanta-fullscreen-viewport fixed left-1/2 top-1/2 w-[100dvh] h-[100vw] -translate-x-1/2 -translate-y-1/2 rotate-90 bg-black overflow-hidden flex items-center justify-center z-[110]'
-    : `fanta-fullscreen-viewport relative bg-black overflow-hidden flex items-center justify-center ${
+    ? 'fanta-fullscreen-viewport fixed left-1/2 top-1/2 w-[100dvh] h-[100vw] -translate-x-1/2 -translate-y-1/2 rotate-90 bg-black overflow-hidden z-[110]'
+    : `fanta-fullscreen-viewport relative bg-black overflow-hidden ${
         isExpanded ? 'flex-1 min-h-0 w-full h-full' : 'aspect-video w-full'
       }`;
 
@@ -988,10 +996,10 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
         ref={viewportRef}
         className={viewportClasses}
       >
-        {/* Auto-hiding Fullscreen / Expanded Top Bar (rotates with CSS landscape & stays visible inside native fullscreen) */}
+        {/* Auto-hiding Fullscreen / Expanded Top Bar (subtle gradient, safe-area inset aware) */}
         {isExpanded && (
           <div
-            className={`absolute inset-x-0 top-0 z-30 flex items-center justify-between gap-2 px-3.5 sm:px-5 py-2.5 sm:py-3 bg-gradient-to-b from-black/85 via-black/45 to-transparent transition-opacity duration-200 ${
+            className={`absolute inset-x-0 top-0 z-30 flex items-center justify-between gap-2 px-[max(0.875rem,env(safe-area-inset-left))] pr-[max(0.875rem,env(safe-area-inset-right))] py-2 sm:py-2.5 bg-gradient-to-b from-black/60 via-black/20 to-transparent transition-opacity duration-200 ${
               controlsVisible || !isPlaying || isEmbed
                 ? 'opacity-100'
                 : 'opacity-0 pointer-events-none'
@@ -1074,7 +1082,7 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
         ) : (
           <video
             ref={videoRef}
-            className={`w-full h-full transition-transform duration-200 ${videoTransformClass}`}
+            className={`absolute inset-0 w-full h-full transition-transform duration-200 ${videoTransformClass}`}
             autoPlay
             playsInline
             preload="auto"
@@ -1236,16 +1244,18 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
           </div>
         )}
 
-        {/* Controls Overlay (non-mini video mode, hidden when native player is toggled on) */}
+        {/* Controls Overlay (single sleek row on phones & subtle transparent gradient in fullscreen) */}
         {!isMini && !isEmbed && !useNativeControls && !errorMsg && (
           <div
-            className={`absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 via-black/55 to-transparent px-3 sm:px-5 pt-12 pb-3 transition-opacity duration-200 ${
-              controlsVisible || !isPlaying ? 'opacity-100' : 'opacity-0 pointer-events-none'
-            }`}
+            className={`absolute inset-x-0 bottom-0 z-30 transition-opacity duration-200 ${
+              isExpanded
+                ? 'bg-gradient-to-t from-black/65 via-black/22 to-transparent px-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] pt-7 pb-[max(0.625rem,env(safe-area-inset-bottom))]'
+                : 'bg-gradient-to-t from-black/85 via-black/35 to-transparent px-2.5 sm:px-4 pt-6 pb-2 sm:pb-2.5'
+            } ${controlsVisible || !isPlaying ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}
           >
             {/* Seek Timeline (only for seekable VOD files — hidden on live HLS/MPEG-TS TV) */}
             {!isLive && channel.kind === 'video' && duration > 90 && (
-              <div className="mb-2.5 flex items-center gap-2.5">
+              <div className="mb-2 flex items-center gap-2">
                 <span className="font-mono text-[11px] text-slate-200 tabular-nums shrink-0">
                   {formatTime(currentTime)}
                 </span>
@@ -1265,14 +1275,14 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
               </div>
             )}
 
-            {/* Main Control Row */}
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-1 sm:gap-1.5">
+            {/* Main Control Row — strictly single row on mobile */}
+            <div className="flex items-center justify-between gap-1 sm:gap-2">
+              <div className="flex items-center gap-0.5 sm:gap-1.5 min-w-0">
                 <button
                   onClick={onPrevChannel}
                   title="Previous channel"
                   aria-label="Previous channel"
-                  className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg text-white/90 hover:text-white hover:bg-white/10 transition-colors"
+                  className="min-h-[34px] min-w-[34px] sm:min-h-[38px] sm:min-w-[38px] flex items-center justify-center rounded-lg text-white/90 hover:text-white hover:bg-white/15 transition-colors"
                 >
                   <SkipBack className="w-4 h-4" />
                 </button>
@@ -1281,7 +1291,7 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
                     onClick={() => seekBy(-10)}
                     title="Rewind 10 seconds"
                     aria-label="Rewind 10 seconds"
-                    className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg text-white/90 hover:text-white hover:bg-white/10 transition-colors"
+                    className="hidden sm:flex min-h-[38px] min-w-[38px] items-center justify-center rounded-lg text-white/90 hover:text-white hover:bg-white/15 transition-colors"
                   >
                     <RotateCcw className="w-4 h-4" />
                   </button>
@@ -1290,16 +1300,16 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
                   onClick={togglePlayPause}
                   title={isPlaying ? 'Pause' : 'Play'}
                   aria-label={isPlaying ? 'Pause' : 'Play'}
-                  className="min-h-[42px] min-w-[42px] flex items-center justify-center rounded-xl bg-[#F97316] text-white hover:bg-[#EA580C] transition-colors"
+                  className="min-h-[36px] min-w-[36px] sm:min-h-[42px] sm:min-w-[42px] flex items-center justify-center rounded-xl bg-[#F97316] text-white hover:bg-[#EA580C] transition-colors shrink-0"
                 >
-                  {isPlaying ? <Pause className="w-5 h-5" /> : <Play className="w-5 h-5 ml-0.5" />}
+                  {isPlaying ? <Pause className="w-4 h-4 sm:w-5 sm:h-5" /> : <Play className="w-4 h-4 sm:w-5 sm:h-5 ml-0.5" />}
                 </button>
                 {!isLive && channel.kind === 'video' && (
                   <button
                     onClick={() => seekBy(10)}
                     title="Forward 10 seconds"
                     aria-label="Forward 10 seconds"
-                    className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg text-white/90 hover:text-white hover:bg-white/10 transition-colors"
+                    className="hidden sm:flex min-h-[38px] min-w-[38px] items-center justify-center rounded-lg text-white/90 hover:text-white hover:bg-white/15 transition-colors"
                   >
                     <RotateCw className="w-4 h-4" />
                   </button>
@@ -1308,7 +1318,7 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
                   onClick={onNextChannel}
                   title="Next channel"
                   aria-label="Next channel"
-                  className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg text-white/90 hover:text-white hover:bg-white/10 transition-colors"
+                  className="min-h-[34px] min-w-[34px] sm:min-h-[38px] sm:min-w-[38px] flex items-center justify-center rounded-lg text-white/90 hover:text-white hover:bg-white/15 transition-colors"
                 >
                   <SkipForward className="w-4 h-4" />
                 </button>
@@ -1317,7 +1327,7 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
                   onClick={toggleMute}
                   title={isMuted ? 'Unmute' : 'Mute'}
                   aria-label={isMuted ? 'Unmute' : 'Mute'}
-                  className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg text-white/90 hover:text-white hover:bg-white/10 transition-colors"
+                  className="min-h-[34px] min-w-[34px] sm:min-h-[38px] sm:min-w-[38px] flex items-center justify-center rounded-lg text-white/90 hover:text-white hover:bg-white/15 transition-colors"
                 >
                   {isMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
                 </button>
@@ -1332,54 +1342,58 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
                   className="hidden sm:block w-16 accent-[#F97316] cursor-pointer"
                 />
                 {isLive && (
-                  <span className="ml-2 text-xs font-medium text-[#F97316] whitespace-nowrap">
+                  <span className="hidden md:inline ml-2 text-xs font-medium text-[#F97316] whitespace-nowrap">
                     Live
                   </span>
                 )}
               </div>
 
-              <div className="flex items-center gap-1 sm:gap-1.5">
+              <div className="flex items-center gap-0.5 sm:gap-1.5 shrink-0">
                 <button
                   onClick={cycleSpeed}
                   title="Playback speed"
-                  className="hidden sm:inline-flex items-center px-2.5 h-[36px] rounded-lg text-xs font-mono text-white/90 hover:text-white hover:bg-white/10 transition-colors whitespace-nowrap"
+                  className="hidden md:inline-flex items-center px-2 h-[34px] rounded-lg text-xs font-mono text-white/90 hover:text-white hover:bg-white/15 transition-colors whitespace-nowrap"
                 >
                   {SPEEDS[speedIdx]}×
                 </button>
-                <button
-                  onClick={() => setUseNativeControls((v) => !v)}
-                  title="Switch to native browser player controls"
-                  className={`px-2.5 h-[36px] rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
-                    useNativeControls
-                      ? 'bg-[#F97316] text-white'
-                      : 'text-white/90 hover:text-white hover:bg-white/10'
-                  }`}
-                >
-                  Native
-                </button>
+                {!isExpanded && (
+                  <button
+                    onClick={() => setUseNativeControls((v) => !v)}
+                    title="Switch to native browser player controls"
+                    className={`hidden sm:inline-flex items-center px-2.5 h-[34px] rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
+                      useNativeControls
+                        ? 'bg-[#F97316] text-white'
+                        : 'text-white/90 hover:text-white hover:bg-white/15'
+                    }`}
+                  >
+                    Native
+                  </button>
+                )}
                 <button
                   onClick={cycleZoom}
-                  title="Zoom / Aspect Fit"
-                  className="inline-flex items-center gap-1 px-2.5 h-[36px] rounded-lg text-xs font-medium text-white/90 hover:text-white hover:bg-white/10 transition-colors whitespace-nowrap"
+                  title="Full / Stretch / Fit"
+                  className="inline-flex items-center gap-1 px-2 h-[34px] rounded-lg text-[11px] sm:text-xs font-medium text-white/95 hover:text-white bg-black/25 hover:bg-white/15 transition-colors whitespace-nowrap"
                 >
                   <ZoomIn className="w-3.5 h-3.5" />
-                  <span>{ZOOM_OPTIONS.find((z) => z.id === zoomMode)?.label}</span>
+                  <span>{ZOOM_OPTIONS.find((z) => z.id === effectiveZoom)?.label}</span>
                 </button>
                 <button
                   onClick={toggleNativePiP}
                   title="Picture-in-Picture / Background"
                   aria-label="Picture in Picture"
-                  className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-white/90 hover:text-white hover:bg-white/10 transition-colors"
+                  className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg text-white/90 hover:text-white hover:bg-white/15 transition-colors"
                 >
                   <PictureInPicture2 className="w-4 h-4" />
                 </button>
-                <button
-                  onClick={() => onModeChange(isMax ? 'inline' : 'mini')}
-                  title="In-app mini player"
-                  className="hidden sm:inline-flex items-center px-2.5 h-[36px] rounded-lg text-xs font-medium text-white/90 hover:text-white hover:bg-white/10 transition-colors whitespace-nowrap"
-                >
-                  {isMax ? 'Exit Max' : 'Mini'}
-                </button>
+                {!isExpanded && (
+                  <button
+                    onClick={() => onModeChange('mini')}
+                    title="In-app mini player"
+                    className="hidden sm:inline-flex items-center px-2.5 h-[34px] rounded-lg text-xs font-medium text-white/90 hover:text-white hover:bg-white/15 transition-colors whitespace-nowrap"
+                  >
+                    Mini
+                  </button>
+                )}
                 {isExpanded && isPortraitViewport && (
                   <button
                     onClick={() => {
@@ -1391,10 +1405,10 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
                     }}
                     title="Rotate landscape"
                     aria-label="Rotate landscape"
-                    className={`min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg transition-colors ${
+                    className={`min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg transition-colors ${
                       forceLandscape
                         ? 'bg-[#F97316] text-white'
-                        : 'text-white/90 hover:text-white hover:bg-white/10'
+                        : 'text-white/90 hover:text-white hover:bg-white/15'
                     }`}
                   >
                     <RotateCw className="w-4 h-4" />
@@ -1404,7 +1418,7 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
                   onClick={toggleFullscreen}
                   title={isExpanded ? 'Exit fullscreen' : 'Fullscreen (landscape)'}
                   aria-label={isExpanded ? 'Exit fullscreen' : 'Fullscreen'}
-                  className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-white/90 hover:text-white hover:bg-white/10 transition-colors"
+                  className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg text-white/95 hover:text-white hover:bg-white/15 transition-colors"
                 >
                   {isExpanded ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
                 </button>
