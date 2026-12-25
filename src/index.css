@@ -195,6 +195,24 @@
   animation: fantaScanSweep 1.6s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }
 
+/* Edge-to-edge native fullscreen player viewport (Android, Chrome, Desktop, Smart TV) */
+.fanta-fullscreen-viewport:fullscreen,
+.fanta-fullscreen-viewport:-webkit-full-screen {
+  width: 100vw !important;
+  height: 100vh !important;
+  height: 100dvh !important;
+  max-width: none !important;
+  max-height: none !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  background-color: #000000 !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;

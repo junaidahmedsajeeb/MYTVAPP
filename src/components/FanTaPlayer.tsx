@@ -86,7 +86,9 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
   onAutoNextOffline,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const viewportRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const orientationLockedRef = useRef(false);
   const hlsRef = useRef<Hls | null>(null);
   const mpegtsRef = useRef<mpegts.Player | null>(null);
   const stallTimerRef = useRef<number | null>(null);
@@ -135,6 +137,10 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
   const [swipeFeedback, setSwipeFeedback] = useState<string | null>(null);
   const [iframeKey, setIframeKey] = useState(0);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [forceLandscape, setForceLandscape] = useState(false);
+  const [isPortraitViewport, setIsPortraitViewport] = useState(() =>
+    typeof window !== 'undefined' ? window.innerHeight > window.innerWidth : false
+  );
   const [relayReason, setRelayReason] = useState<string | null>(null);
   const [useNativeControls, setUseNativeControls] = useState(false);
 
@@ -565,14 +571,119 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
     }
   }, [channel, onPrevChannel, onNextChannel]);
 
-  // Track native fullscreen changes
-  useEffect(() => {
-    const onFsChange = () => {
-      setIsFullscreen(Boolean(document.fullscreenElement));
-    };
-    document.addEventListener('fullscreenchange', onFsChange);
-    return () => document.removeEventListener('fullscreenchange', onFsChange);
+  const lockLandscape = useCallback(async () => {
+    try {
+      const orientation = screen.orientation as ScreenOrientation & {
+        lock?: (mode: string) => Promise<void>;
+      };
+      if (orientation && typeof orientation.lock === 'function') {
+        await orientation.lock('landscape');
+        orientationLockedRef.current = true;
+        setForceLandscape(false);
+        return true;
+      }
+    } catch {
+      // Blocked on HTTP LAN / desktop / OS rotation-lock; caller may offer CSS rotate fallback
+    }
+    return false;
   }, []);
+
+  const unlockOrientation = useCallback(() => {
+    try {
+      if (orientationLockedRef.current) {
+        const orientation = screen.orientation as ScreenOrientation & {
+          unlock?: () => void;
+        };
+        orientation?.unlock?.();
+        orientationLockedRef.current = false;
+      }
+    } catch {
+      // Ignore on unsupported webviews
+    }
+  }, []);
+
+  // Track viewport portrait/landscape orientation for mobile rotate affordance
+  useEffect(() => {
+    const updateOrientation = () => {
+      setIsPortraitViewport(window.innerHeight > window.innerWidth);
+    };
+    updateOrientation();
+    window.addEventListener('resize', updateOrientation);
+    window.addEventListener('orientationchange', updateOrientation);
+    return () => {
+      window.removeEventListener('resize', updateOrientation);
+      window.removeEventListener('orientationchange', updateOrientation);
+    };
+  }, []);
+
+  // Track native fullscreen changes (standard + WebKit + iOS Safari video fullscreen)
+  useEffect(() => {
+    const doc = document as Document & {
+      webkitFullscreenElement?: Element | null;
+      msFullscreenElement?: Element | null;
+    };
+    const onFsChange = () => {
+      const active = Boolean(
+        doc.fullscreenElement || doc.webkitFullscreenElement || doc.msFullscreenElement
+      );
+      setIsFullscreen(active);
+      if (active) {
+        void lockLandscape();
+      } else {
+        unlockOrientation();
+        setForceLandscape(false);
+      }
+    };
+    const onIosFsBegin = () => setIsFullscreen(true);
+    const onIosFsEnd = () => {
+      setIsFullscreen(false);
+      unlockOrientation();
+      setForceLandscape(false);
+    };
+
+    document.addEventListener('fullscreenchange', onFsChange);
+    document.addEventListener('webkitfullscreenchange', onFsChange);
+    const videoEl = videoRef.current;
+    videoEl?.addEventListener('webkitbeginfullscreen', onIosFsBegin);
+    videoEl?.addEventListener('webkitendfullscreen', onIosFsEnd);
+
+    return () => {
+      document.removeEventListener('fullscreenchange', onFsChange);
+      document.removeEventListener('webkitfullscreenchange', onFsChange);
+      videoEl?.removeEventListener('webkitbeginfullscreen', onIosFsBegin);
+      videoEl?.removeEventListener('webkitendfullscreen', onIosFsEnd);
+    };
+  }, [channel?.id, lockLandscape, unlockOrientation]);
+
+  // Handle Escape key & orientation lock lifecycle in Max fallback mode
+  useEffect(() => {
+    if (mode === 'max') {
+      void lockLandscape();
+      const onKeyDown = (e: KeyboardEvent) => {
+        if (e.key === 'Escape') {
+          unlockOrientation();
+          setForceLandscape(false);
+          onModeChange('inline');
+        }
+      };
+      window.addEventListener('keydown', onKeyDown);
+      return () => {
+        window.removeEventListener('keydown', onKeyDown);
+      };
+    }
+    if (!isFullscreen) {
+      unlockOrientation();
+      setForceLandscape(false);
+    }
+    return undefined;
+  }, [mode, isFullscreen, lockLandscape, unlockOrientation, onModeChange]);
+
+  // Ensure orientation lock is always released when player unmounts
+  useEffect(() => {
+    return () => {
+      unlockOrientation();
+    };
+  }, [unlockOrientation]);
 
   const togglePlayPause = () => {
     const v = videoRef.current;
@@ -661,18 +772,91 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
   };
 
   const toggleFullscreen = async () => {
-    const el = containerRef.current;
-    if (!el) return;
+    const target = viewportRef.current || containerRef.current;
+    const videoEl = videoRef.current as (HTMLVideoElement & {
+      webkitEnterFullscreen?: () => void;
+      webkitExitFullscreen?: () => void;
+      webkitDisplayingFullscreen?: boolean;
+    }) | null;
+    const doc = document as Document & {
+      webkitFullscreenElement?: Element | null;
+      webkitExitFullscreen?: () => Promise<void> | void;
+      msFullscreenElement?: Element | null;
+      msExitFullscreen?: () => Promise<void> | void;
+    };
+    const fsTarget = target as (HTMLDivElement & {
+      webkitRequestFullscreen?: () => Promise<void> | void;
+      msRequestFullscreen?: () => Promise<void> | void;
+    }) | null;
+
+    const currentlyFs = Boolean(
+      doc.fullscreenElement ||
+        doc.webkitFullscreenElement ||
+        doc.msFullscreenElement ||
+        videoEl?.webkitDisplayingFullscreen
+    );
+
+    if (currentlyFs) {
+      try {
+        if (doc.fullscreenElement) {
+          await doc.exitFullscreen();
+        } else if (doc.webkitFullscreenElement && doc.webkitExitFullscreen) {
+          await doc.webkitExitFullscreen();
+        } else if (doc.msFullscreenElement && doc.msExitFullscreen) {
+          await doc.msExitFullscreen();
+        } else if (videoEl?.webkitDisplayingFullscreen && videoEl.webkitExitFullscreen) {
+          videoEl.webkitExitFullscreen();
+        }
+      } catch {
+        // Ignore exit errors
+      }
+      unlockOrientation();
+      setForceLandscape(false);
+      return;
+    }
+
+    if (mode === 'max') {
+      unlockOrientation();
+      setForceLandscape(false);
+      onModeChange('inline');
+      return;
+    }
+
+    // Try native fullscreen on the media viewport first (triggers Android WebView landscape rotation + immersive UI)
     try {
-      if (document.fullscreenElement) {
-        await document.exitFullscreen();
-      } else if (el.requestFullscreen) {
-        await el.requestFullscreen();
-      } else {
-        onModeChange(mode === 'max' ? 'inline' : 'max');
+      if (fsTarget?.requestFullscreen) {
+        try {
+          await fsTarget.requestFullscreen({ navigationUI: 'hide' } as FullscreenOptions);
+        } catch {
+          await fsTarget.requestFullscreen();
+        }
+        await lockLandscape();
+        return;
+      }
+      if (fsTarget?.webkitRequestFullscreen) {
+        await fsTarget.webkitRequestFullscreen();
+        await lockLandscape();
+        return;
+      }
+      if (fsTarget?.msRequestFullscreen) {
+        await fsTarget.msRequestFullscreen();
+        await lockLandscape();
+        return;
+      }
+      // iOS Safari fallback (does not support div.requestFullscreen)
+      if (!isEmbed && videoEl?.webkitEnterFullscreen) {
+        videoEl.webkitEnterFullscreen();
+        return;
       }
     } catch {
-      onModeChange(mode === 'max' ? 'inline' : 'max');
+      // Fall through to full-viewport max theater mode
+    }
+
+    onModeChange('max');
+    const locked = await lockLandscape();
+    // If orientation lock is blocked on a portrait phone (e.g. HTTP LAN), auto-enable CSS landscape? No—keep user in control with Rotate button
+    if (!locked && window.innerHeight > window.innerWidth) {
+      showFeedback('Tap Rotate for landscape');
     }
   };
 
@@ -707,8 +891,9 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
     }
 
     // Double-tap left/right seeks -10s / +10s
-    if (!isEmbed && Math.abs(dx) < 16 && Math.abs(dy) < 16 && containerRef.current) {
-      const rect = containerRef.current.getBoundingClientRect();
+    const tapTarget = viewportRef.current || containerRef.current;
+    if (!isEmbed && Math.abs(dx) < 16 && Math.abs(dy) < 16 && tapTarget) {
+      const rect = tapTarget.getBoundingClientRect();
       const side = end.clientX - rect.left < rect.width / 2 ? 'left' : 'right';
       const now = Date.now();
       if (lastTapRef.current && lastTapRef.current.side === side && now - lastTapRef.current.time < 300) {
@@ -727,7 +912,7 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
       case 'cover':
         return 'object-cover scale-100';
       case '16:9':
-        return 'object-fill aspect-video';
+        return 'object-fill';
       case '4:3':
         return 'object-contain scale-x-75';
       case 'zoom125':
@@ -741,12 +926,20 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
 
   const isMini = mode === 'mini';
   const isMax = mode === 'max';
+  const isExpanded = isMax || isFullscreen;
+  const applyCssLandscape = isExpanded && forceLandscape && isPortraitViewport;
 
   const wrapperClasses = isMini
     ? 'fixed bottom-[72px] right-3 lg:bottom-6 lg:right-6 z-50 w-[280px] sm:w-[340px] rounded-2xl overflow-hidden bg-[#0D1117] border border-white/15 shadow-2xl shadow-black/80'
     : isMax
-      ? 'fixed inset-0 z-50 bg-[#050709] flex flex-col'
+      ? 'fixed inset-0 w-screen h-[100dvh] z-[100] bg-black flex flex-col overflow-hidden'
       : 'relative w-full rounded-none sm:rounded-2xl overflow-hidden bg-[#0D1117] border-y sm:border border-white/10';
+
+  const viewportClasses = applyCssLandscape
+    ? 'fanta-fullscreen-viewport fixed left-1/2 top-1/2 w-[100dvh] h-[100vw] -translate-x-1/2 -translate-y-1/2 rotate-90 bg-black overflow-hidden flex items-center justify-center z-[110]'
+    : `fanta-fullscreen-viewport relative bg-black overflow-hidden flex items-center justify-center ${
+        isExpanded ? 'flex-1 min-h-0 w-full h-full' : 'aspect-video w-full'
+      }`;
 
   return (
     <div
@@ -756,9 +949,9 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
       onTouchStart={handleTouchStart}
       onTouchEnd={handleTouchEnd}
     >
-      {/* Top Info Strip (for Max mode or Mini header) */}
-      {(isMini || isMax) && (
-        <div className="flex items-center justify-between gap-2 px-3 py-2 bg-[#0D1117]/95 border-b border-white/10">
+      {/* Mini Player Top Header */}
+      {isMini && (
+        <div className="bg-[#0D1117]/95 border-b border-white/10 flex items-center justify-between gap-2 px-3 py-2">
           <div className="min-w-0 flex items-center gap-2">
             <span className="font-mono text-xs text-[#F97316] tabular-nums shrink-0">
               {String(channel.number).padStart(2, '0')}
@@ -766,28 +959,20 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
             <span className="text-sm font-medium text-white truncate">{channel.name}</span>
           </div>
           <div className="flex items-center gap-1 shrink-0">
-            {isMini && (
-              <button
-                onClick={() => onModeChange('inline')}
-                title="Expand player"
-                aria-label="Expand player"
-                className="p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-white/10 transition-colors"
-              >
-                <Maximize2 className="w-4 h-4" />
-              </button>
-            )}
-            {isMax && (
-              <button
-                onClick={() => onModeChange('inline')}
-                title="Exit expanded view"
-                aria-label="Exit expanded view"
-                className="p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-white/10 transition-colors"
-              >
-                <Minimize2 className="w-4 h-4" />
-              </button>
-            )}
             <button
-              onClick={() => onModeChange('hidden')}
+              onClick={() => onModeChange('inline')}
+              title="Expand player"
+              aria-label="Expand player"
+              className="p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-white/10 transition-colors"
+            >
+              <Maximize2 className="w-4 h-4" />
+            </button>
+            <button
+              onClick={() => {
+                unlockOrientation();
+                setForceLandscape(false);
+                onModeChange('hidden');
+              }}
               title="Close player"
               aria-label="Close player"
               className="p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-white/10 transition-colors"
@@ -800,10 +985,53 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
 
       {/* Media Viewport */}
       <div
-        className={`relative bg-black overflow-hidden flex items-center justify-center ${
-          isMax ? 'flex-1 w-full' : 'aspect-video w-full'
-        }`}
+        ref={viewportRef}
+        className={viewportClasses}
       >
+        {/* Auto-hiding Fullscreen / Expanded Top Bar (rotates with CSS landscape & stays visible inside native fullscreen) */}
+        {isExpanded && (
+          <div
+            className={`absolute inset-x-0 top-0 z-30 flex items-center justify-between gap-2 px-3.5 sm:px-5 py-2.5 sm:py-3 bg-gradient-to-b from-black/85 via-black/45 to-transparent transition-opacity duration-200 ${
+              controlsVisible || !isPlaying || isEmbed
+                ? 'opacity-100'
+                : 'opacity-0 pointer-events-none'
+            }`}
+          >
+            <div className="min-w-0 flex items-center gap-2">
+              <span className="font-mono text-xs text-[#F97316] tabular-nums shrink-0">
+                CH {String(channel.number).padStart(2, '0')}
+              </span>
+              <span className="text-sm sm:text-base font-medium text-white truncate">
+                {channel.name}
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                onClick={toggleFullscreen}
+                title="Exit fullscreen"
+                aria-label="Exit fullscreen"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-black/55 hover:bg-black/80 text-xs font-medium text-white border border-white/15 backdrop-blur-sm transition-colors"
+              >
+                <Minimize2 className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Exit</span>
+              </button>
+              {isMax && !isFullscreen && (
+                <button
+                  onClick={() => {
+                    unlockOrientation();
+                    setForceLandscape(false);
+                    onModeChange('hidden');
+                  }}
+                  title="Close player"
+                  aria-label="Close player"
+                  className="p-1.5 rounded-lg bg-black/55 hover:bg-black/80 text-slate-200 hover:text-white border border-white/15 backdrop-blur-sm transition-colors"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+          </div>
+        )}
         {isEmbed ? (
           isMixedContentBlocked ? (
             <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center bg-[#0B0F14]">
@@ -1152,13 +1380,33 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
                 >
                   {isMax ? 'Exit Max' : 'Mini'}
                 </button>
+                {isExpanded && isPortraitViewport && (
+                  <button
+                    onClick={() => {
+                      setForceLandscape((prev) => {
+                        const next = !prev;
+                        showFeedback(next ? 'Landscape view' : 'Portrait view');
+                        return next;
+                      });
+                    }}
+                    title="Rotate landscape"
+                    aria-label="Rotate landscape"
+                    className={`min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg transition-colors ${
+                      forceLandscape
+                        ? 'bg-[#F97316] text-white'
+                        : 'text-white/90 hover:text-white hover:bg-white/10'
+                    }`}
+                  >
+                    <RotateCw className="w-4 h-4" />
+                  </button>
+                )}
                 <button
                   onClick={toggleFullscreen}
-                  title="Fullscreen"
-                  aria-label="Fullscreen"
+                  title={isExpanded ? 'Exit fullscreen' : 'Fullscreen (landscape)'}
+                  aria-label={isExpanded ? 'Exit fullscreen' : 'Fullscreen'}
                   className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-white/90 hover:text-white hover:bg-white/10 transition-colors"
                 >
-                  {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+                  {isExpanded ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
                 </button>
               </div>
             </div>
@@ -1203,7 +1451,7 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
       </div>
 
       {/* Inline Metadata & Quick Action Bar */}
-      {!isMini && !isMax && (
+      {!isMini && !isExpanded && (
         <div className="flex flex-wrap items-center justify-between gap-2.5 sm:gap-4 px-3 py-2.5 sm:px-5 sm:py-3.5 bg-[#11151B] border-t border-white/8">
           <div className="min-w-0 space-y-0.5">
             <div className="flex items-center gap-2.5">
