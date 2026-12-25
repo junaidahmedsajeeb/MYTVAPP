@@ -8,8 +8,10 @@ import {
   ExternalLink,
   Flame,
   Heart,
+  Home,
   Play,
   RefreshCw,
+  Search,
   X,
 } from 'lucide-react';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -24,7 +26,7 @@ import { getHostnameLabel, isSafeHttpUrl } from '../utils/networkProbe.ts';
 interface ServerContentShowcaseProps {
   sites: BdixSite[];
   reachability: Record<string, ReachabilityResult>;
-  onOpenPortalModal: (site: BdixSite) => void;
+  onOpenPortalModal: (site: BdixSite, initialUrl?: string) => void;
 }
 
 const SHELF_ORDER: { key: string; title: string; category: MediaCatalogCategory | 'Trending' }[] = [
@@ -358,6 +360,7 @@ export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
     category: MediaCatalogCategory | 'Trending';
   } | null>(null);
   const [selectedServer, setSelectedServer] = useState<string>('All');
+  const [movieQuery, setMovieQuery] = useState('');
   const [activeCard, setActiveCard] = useState<MediaCatalogItem | null>(null);
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [savedCards, setSavedCards] = useState<Set<string>>(new Set());
@@ -440,9 +443,18 @@ export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
   }, [realItems]);
 
   const serverFiltered = useMemo(() => {
-    if (selectedServer === 'All') return realItems;
-    return realItems.filter((item) => item.serverName === selectedServer);
-  }, [realItems, selectedServer]);
+    const q = movieQuery.trim().toLowerCase();
+    return realItems.filter((item) => {
+      if (selectedServer !== 'All' && item.serverName !== selectedServer) return false;
+      if (!q) return true;
+      return (
+        item.title.toLowerCase().includes(q) ||
+        item.category.toLowerCase().includes(q) ||
+        (item.year || '').includes(q) ||
+        item.serverName.toLowerCase().includes(q)
+      );
+    });
+  }, [realItems, selectedServer, movieQuery]);
 
   const activeShelves = useMemo(() => {
     const rows: {
@@ -513,9 +525,9 @@ export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
 
   return (
     <section className="space-y-7">
-      {/* Source Filter Bar + Live Pull Button */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar max-w-full">
+      {/* Smart Minimal Source Tabs + Quick Movie Search + Refresh */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3">
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar touch-scroll max-w-full">
           {serverTabs.map((srv) => (
             <button
               key={srv}
@@ -531,15 +543,31 @@ export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
             </button>
           ))}
         </div>
-        <button
-          type="button"
-          onClick={() => void fetchLiveCatalog(true)}
-          disabled={syncing}
-          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-medium bg-white/8 hover:bg-white/14 text-slate-100 transition-colors disabled:opacity-60 whitespace-nowrap shrink-0"
-        >
-          <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
-          {syncing ? 'Syncing Live Posters...' : 'Refresh Posters'}
-        </button>
+        <div className="flex items-center gap-2 shrink-0">
+          {realItems.length > 6 && (
+            <div className="relative flex-1 sm:w-52">
+              <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={movieQuery}
+                onChange={(e) => setMovieQuery(e.target.value)}
+                placeholder="Search movies..."
+                className="w-full pl-8 pr-3 py-1.5 rounded-lg bg-[#0E1219] border border-white/10 text-xs text-white placeholder:text-slate-500 focus:border-[#F97316]/60 focus:outline-none"
+              />
+            </div>
+          )}
+          <button
+            type="button"
+            onClick={() => void fetchLiveCatalog(true)}
+            disabled={syncing}
+            title="Refresh movie posters"
+            aria-label="Refresh movie posters"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-white/8 hover:bg-white/14 text-slate-100 transition-colors disabled:opacity-60 whitespace-nowrap shrink-0"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
+            <span className="hidden sm:inline">{syncing ? 'Syncing...' : 'Refresh'}</span>
+          </button>
+        </div>
       </div>
 
       {/* Loading Skeleton */}
@@ -555,20 +583,33 @@ export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
       ) : viewAllShelf ? (
         <div className="space-y-5">
           <div className="flex items-center justify-between gap-3 border-b border-white/10 pb-3">
-            <div className="flex items-center gap-3">
+            <div className="flex items-center gap-2 min-w-0">
               <button
                 type="button"
                 onClick={() => setViewAllShelf(null)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/8 hover:bg-white/14 text-xs font-medium text-white"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/8 hover:bg-white/14 text-xs font-medium text-white shrink-0"
               >
                 <ArrowLeft className="w-3.5 h-3.5" />
                 Back
               </button>
-              <h3 className="font-display text-lg sm:text-2xl font-semibold text-white">
+              <button
+                type="button"
+                onClick={() => {
+                  setViewAllShelf(null);
+                  setMovieQuery('');
+                  setSelectedServer('All');
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#F97316]/18 hover:bg-[#F97316]/28 text-xs font-medium text-[#FDBA74] shrink-0"
+              >
+                <Home className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Home</span>
+              </button>
+              <h3 className="font-display text-base sm:text-2xl font-semibold text-white truncate pl-1">
                 {viewAllShelf.title}
               </h3>
             </div>
-            <span className="text-xs text-slate-400 tabular-nums">
+            <span className="text-xs text-slate-400 tabular-nums shrink-0">
               {viewAllItems.length} titles
             </span>
           </div>
@@ -669,18 +710,35 @@ export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
                 <span className="font-mono">· {getHostnameLabel(activeCard.url)}</span>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2.5">
-                {isSafeHttpUrl(activeCard.url) && (
-                  <a
-                    href={activeCard.url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-xs font-medium text-white transition-opacity hover:opacity-90"
+              <div className="flex flex-wrap items-center gap-2">
+                {activeSiteObj && isSafeHttpUrl(activeCard.url) ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const targetSite = activeSiteObj;
+                      const targetUrl = activeCard.url;
+                      setActiveCard(null);
+                      onOpenPortalModal(targetSite, targetUrl);
+                    }}
+                    className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-xs font-semibold text-white transition-opacity hover:opacity-90 active:scale-[0.98]"
                     style={{ backgroundColor: 'var(--fanta-accent, #F97316)' }}
                   >
-                    <ExternalLink className="w-4 h-4" />
-                    Watch on {activeCard.serverName}
-                  </a>
+                    <Play className="w-4 h-4 fill-current" />
+                    Play Inside
+                  </button>
+                ) : (
+                  isSafeHttpUrl(activeCard.url) && (
+                    <a
+                      href={activeCard.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-xs font-semibold text-white transition-opacity hover:opacity-90"
+                      style={{ backgroundColor: 'var(--fanta-accent, #F97316)' }}
+                    >
+                      <ExternalLink className="w-4 h-4" />
+                      Open {activeCard.serverName}
+                    </a>
+                  )
                 )}
 
                 {activeCard.downloadUrl && isSafeHttpUrl(activeCard.downloadUrl) && (
@@ -688,26 +746,11 @@ export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
                     href={activeCard.downloadUrl}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/16 text-xs font-medium text-white transition-colors"
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-white/10 hover:bg-white/16 text-xs font-medium text-white transition-colors"
                   >
-                    <Download className="w-4 h-4" />
+                    <Download className="w-3.5 h-3.5" />
                     Download
                   </a>
-                )}
-
-                {activeSiteObj && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const target = activeSiteObj;
-                      setActiveCard(null);
-                      onOpenPortalModal(target);
-                    }}
-                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white/8 hover:bg-white/14 text-xs font-medium text-slate-200 transition-colors"
-                  >
-                    <Play className="w-3.5 h-3.5 fill-current" />
-                    Open Inside
-                  </button>
                 )}
 
                 <button
@@ -730,7 +773,7 @@ export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
                     setCopiedUrl(true);
                     window.setTimeout(() => setCopiedUrl(false), 1600);
                   }}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-white/8 hover:bg-white/14 text-xs font-medium text-slate-200 transition-colors"
+                  className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl bg-white/8 hover:bg-white/14 text-xs font-medium text-slate-200 transition-colors"
                 >
                   {copiedUrl ? (
                     <Check className="w-3.5 h-3.5 text-emerald-400" />
@@ -739,23 +782,50 @@ export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
                   )}
                   {copiedUrl ? 'Copied' : 'Copy'}
                 </button>
+
+                {activeSiteObj && isSafeHttpUrl(activeCard.url) && (
+                  <a
+                    href={activeCard.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl bg-white/5 hover:bg-white/12 text-xs font-medium text-slate-400 hover:text-white transition-colors"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    Browser
+                  </a>
+                )}
               </div>
 
               {activeMirrors.length > 1 && (
                 <div className="pt-3 border-t border-white/8 space-y-2">
-                  <p className="text-xs text-slate-400">Available Mirrors</p>
+                  <p className="text-xs text-slate-400">Mirrors (open inside first)</p>
                   <div className="flex flex-wrap gap-2">
-                    {activeMirrors.map((m, idx) => (
-                      <a
-                        key={m}
-                        href={m}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="px-3 py-1.5 rounded-lg bg-white/6 hover:bg-white/12 text-[11px] font-mono text-slate-300 transition-colors"
-                      >
-                        {idx === 0 ? 'Main' : `Mirror ${idx + 1}`} · {getHostnameLabel(m)}
-                      </a>
-                    ))}
+                    {activeMirrors.map((m, idx) =>
+                      activeSiteObj ? (
+                        <button
+                          key={m}
+                          type="button"
+                          onClick={() => {
+                            const targetSite = activeSiteObj;
+                            setActiveCard(null);
+                            onOpenPortalModal(targetSite, m);
+                          }}
+                          className="px-3 py-1.5 rounded-lg bg-white/6 hover:bg-white/12 text-[11px] font-mono text-slate-300 transition-colors"
+                        >
+                          {idx === 0 ? 'Main' : `Mirror ${idx + 1}`} · {getHostnameLabel(m)}
+                        </button>
+                      ) : (
+                        <a
+                          key={m}
+                          href={m}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="px-3 py-1.5 rounded-lg bg-white/6 hover:bg-white/12 text-[11px] font-mono text-slate-300 transition-colors"
+                        >
+                          {idx === 0 ? 'Main' : `Mirror ${idx + 1}`} · {getHostnameLabel(m)}
+                        </a>
+                      )
+                    )}
                   </div>
                 </div>
               )}

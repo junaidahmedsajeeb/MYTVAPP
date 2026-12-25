@@ -1,4 +1,4 @@
-import { ArrowLeft, Bookmark, Globe, Tv } from 'lucide-react';
+import { ArrowLeft, Bookmark, Globe, Home, Tv } from 'lucide-react';
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { FanTaLogo } from './components/FanTaLogo.tsx';
 import { FanTaPlayer } from './components/FanTaPlayer.tsx';
@@ -62,7 +62,7 @@ export default function App() {
       INITIAL_DATABASE.channels[0].id
   );
   const [playerMode, setPlayerMode] = useState<PlayerMode>('inline');
-  const [openPortalSite, setOpenPortalSite] = useState<BdixSite | null>(null);
+  const [openPortal, setOpenPortal] = useState<{ site: BdixSite; initialUrl?: string } | null>(null);
 
   // Admin auth token held strictly in memory (never stored in localStorage)
   const [adminToken, setAdminToken] = useState<string | null>(null);
@@ -357,8 +357,8 @@ export default function App() {
     onPrevChannel: handlePrevChannel,
     onJumpChannelNumber: handleJumpChannelNumber,
     onExitMax: () => {
-      if (openPortalSite) {
-        setOpenPortalSite(null);
+      if (openPortal) {
+        setOpenPortal(null);
       } else if (playerMode === 'max') {
         setPlayerMode('inline');
       }
@@ -406,7 +406,7 @@ export default function App() {
 
   // Public navigation NEVER shows the Admin panel (accessible strictly via /admin)
   const navItems: { id: ActiveTab; label: string; mobileLabel: string; icon: React.ReactNode }[] = [
-    { id: 'tv', label: 'Live TV', mobileLabel: 'Live TV', icon: <Tv className="w-5 h-5" /> },
+    { id: 'tv', label: 'Live TV', mobileLabel: 'Home', icon: <Tv className="w-5 h-5" /> },
     ...(features.showFtpTab
       ? [{ id: 'ftp' as ActiveTab, label: 'FTP Sites', mobileLabel: 'FTP', icon: <Globe className="w-5 h-5" /> }]
       : []),
@@ -471,8 +471,19 @@ export default function App() {
             </span>
           )}
 
-          {/* Zone 3: 1 Primary Action */}
-          <div className="flex items-center shrink-0">
+          {/* Zone 3: Handy Home shortcut on sub-pages + 1 Primary Action */}
+          <div className="flex items-center gap-2 shrink-0">
+            {activeTab !== 'admin' && activeTab !== 'tv' && (
+              <button
+                onClick={() => switchTab('tv')}
+                title="Go to Home"
+                aria-label="Go to Home"
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium bg-white/8 hover:bg-white/14 text-slate-100 transition-colors whitespace-nowrap shrink-0"
+              >
+                <Home className="w-3.5 h-3.5 text-[#F97316]" />
+                <span className="hidden sm:inline">Home</span>
+              </button>
+            )}
             {activeTab === 'admin' ? (
               <button
                 onClick={exitAdminRoute}
@@ -484,17 +495,17 @@ export default function App() {
             ) : features.showTvModeButton ? (
               <button
                 onClick={() => setTvMode((v) => !v)}
-                className="px-4 py-2 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0"
+                className="px-3.5 sm:px-4 py-2 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0"
                 style={
                   tvMode
                     ? { backgroundColor: accentHex, color: '#ffffff' }
                     : { backgroundColor: 'rgba(255,255,255,0.08)', color: '#f1f5f9' }
                 }
               >
-                {tvMode ? 'TV Mode On' : 'TV Mode'}
+                {tvMode ? 'TV On' : 'TV Mode'}
               </button>
             ) : (
-              <span className="w-12" />
+              <span className="w-10" />
             )}
           </div>
         </div>
@@ -512,7 +523,7 @@ export default function App() {
             activeChannel={activeChannel}
             playerMode={playerMode}
             onSelectChannel={handleSelectChannel}
-            onOpenPortalModal={(site) => setOpenPortalSite(site)}
+            onOpenPortalModal={(site, initialUrl) => setOpenPortal({ site, initialUrl })}
             onPlayerModeChange={setPlayerMode}
             onPrevChannel={handlePrevChannel}
             onNextChannel={handleNextChannel}
@@ -538,7 +549,7 @@ export default function App() {
             reachability={reachability}
             isScanning={isScanning}
             onScanNow={() => void runScan()}
-            onOpenInside={(site) => setOpenPortalSite(site)}
+            onOpenInside={(site) => setOpenPortal({ site, initialUrl: site.url })}
             autoSortReachable={autoSortReachable}
             onToggleAutoSort={() => setAutoSortReachable((v) => !v)}
           />
@@ -597,11 +608,17 @@ export default function App() {
         />
       )}
 
-      {/* Inside-App BDIX Portal Modal */}
+      {/* Inside-App BDIX Portal & Movie Viewer */}
       <PortalViewerModal
-        site={openPortalSite}
-        reachability={openPortalSite ? reachability[openPortalSite.url] : undefined}
-        onClose={() => setOpenPortalSite(null)}
+        site={openPortal?.site || null}
+        initialUrl={openPortal?.initialUrl}
+        reachability={openPortal ? reachability[openPortal.site.url] : undefined}
+        onClose={() => setOpenPortal(null)}
+        onGoHome={() => {
+          setOpenPortal(null);
+          setActiveTab('tv');
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        }}
       />
 
       {/* Smart TV Numeric Channel Jump OSD */}

@@ -1,22 +1,55 @@
-import { Copy, Check, ExternalLink, RefreshCw, X } from 'lucide-react';
-import React, { useState } from 'react';
+import {
+  ArrowLeft,
+  Check,
+  Copy,
+  ExternalLink,
+  Home,
+  LayoutGrid,
+  RefreshCw,
+  X,
+} from 'lucide-react';
+import React, { useEffect, useState } from 'react';
 import type { BdixSite, ReachabilityResult } from '../types.ts';
 import { getHostnameLabel, isSafeHttpUrl } from '../utils/networkProbe.ts';
 
 interface PortalViewerModalProps {
   site: BdixSite | null;
+  initialUrl?: string;
   reachability?: ReachabilityResult;
   onClose: () => void;
+  onGoHome: () => void;
 }
 
 export const PortalViewerModal: React.FC<PortalViewerModalProps> = ({
   site,
+  initialUrl,
   reachability,
   onClose,
+  onGoHome,
 }) => {
   const [activeUrl, setActiveUrl] = useState<string>('');
   const [reloadTick, setReloadTick] = useState(0);
   const [copied, setCopied] = useState(false);
+  const [frameLoading, setFrameLoading] = useState(true);
+
+  useEffect(() => {
+    if (!site) {
+      setActiveUrl('');
+      return;
+    }
+    const startUrl = initialUrl && isSafeHttpUrl(initialUrl) ? initialUrl : site.url;
+    setActiveUrl(startUrl);
+    setFrameLoading(true);
+  }, [site?.id, initialUrl, site?.url]);
+
+  useEffect(() => {
+    if (!site) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [site, onClose]);
 
   if (!site) return null;
 
@@ -27,7 +60,10 @@ export const PortalViewerModal: React.FC<PortalViewerModalProps> = ({
     window.location.protocol === 'https:' &&
     urlToOpen.startsWith('http://');
 
-  const allMirrors = [site.url, ...(site.backupUrls || [])].filter(isSafeHttpUrl);
+  const isOnPortalRoot = urlToOpen === site.url;
+  const allMirrors = Array.from(
+    new Set([site.url, ...(site.backupUrls || [])].filter(isSafeHttpUrl))
+  );
 
   const handleCopy = () => {
     navigator.clipboard?.writeText(urlToOpen).catch(() => {});
@@ -35,131 +71,201 @@ export const PortalViewerModal: React.FC<PortalViewerModalProps> = ({
     window.setTimeout(() => setCopied(false), 1600);
   };
 
+  const handleReload = () => {
+    setFrameLoading(true);
+    setReloadTick((n) => n + 1);
+  };
+
+  const handlePortalHome = () => {
+    setActiveUrl(site.url);
+    setFrameLoading(true);
+    setReloadTick((n) => n + 1);
+  };
+
   return (
-    <div className="fixed inset-0 z-50 flex flex-col bg-[#07090C] fanta-modal-enter">
-      {/* Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 bg-[#11151B] border-b border-white/10">
-        <div className="min-w-0">
-          <div className="flex items-center gap-2.5">
-            <h3 className="font-display text-base font-semibold text-white truncate">
-              {site.name}
-            </h3>
-            <span className="hidden sm:inline text-xs text-slate-400">
-              {getHostnameLabel(urlToOpen)}
-            </span>
-          </div>
-          <div className="flex items-center gap-2 text-xs text-slate-400">
-            <span>{site.isp}</span>
-            {reachability?.status === 'working' && (
-              <>
-                <span aria-hidden="true">·</span>
-                <span className="text-emerald-400 tabular-nums">
-                  Reachable{reachability.latencyMs ? ` · ${reachability.latencyMs} ms` : ''}
-                </span>
-              </>
-            )}
-            {reachability?.status === 'slow' && (
-              <>
-                <span aria-hidden="true">·</span>
-                <span className="text-amber-400 tabular-nums">Slow response</span>
-              </>
+    <div className="fixed inset-0 z-[60] flex flex-col bg-[#06080C] fanta-modal-enter">
+      {/* Smart Minimal Top Navigation Bar with Always-Visible Home & Back */}
+      <header className="relative flex items-center justify-between gap-2 px-2.5 sm:px-4 h-13 bg-[#0C0F16]/96 backdrop-blur-xl border-b border-white/10 shrink-0">
+        {/* Left: Home + Back + Site Identity */}
+        <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+          <button
+            type="button"
+            onClick={onGoHome}
+            title="Go to FanTa Home"
+            aria-label="Go to FanTa Home"
+            className="inline-flex items-center gap-1.5 h-9 px-2.5 sm:px-3 rounded-lg bg-[#F97316] hover:bg-[#EA580C] text-white text-xs font-semibold transition-colors shrink-0 active:scale-95"
+          >
+            <Home className="w-3.5 h-3.5" />
+            <span>Home</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onClose}
+            title="Back"
+            aria-label="Back"
+            className="inline-flex items-center justify-center h-9 w-9 rounded-lg bg-white/6 hover:bg-white/12 text-slate-200 transition-colors shrink-0 active:scale-95"
+          >
+            <ArrowLeft className="w-4 h-4" />
+          </button>
+
+          <div className="min-w-0 pl-1">
+            <div className="flex items-center gap-2">
+              <span className="font-display text-sm font-semibold text-white truncate max-w-[130px] sm:max-w-[240px]">
+                {site.name}
+              </span>
+              {reachability?.status === 'working' && (
+                <span
+                  className="hidden sm:inline-block w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0"
+                  title={reachability.latencyMs ? `${reachability.latencyMs} ms` : 'Reachable'}
+                />
+              )}
+              <span className="hidden md:inline text-[11px] font-mono text-slate-500 truncate max-w-[200px]">
+                {getHostnameLabel(urlToOpen)}
+              </span>
+            </div>
+            {reachability?.latencyMs && reachability.status === 'working' && (
+              <p className="hidden sm:block text-[10px] text-emerald-400/90 leading-none tabular-nums">
+                {reachability.latencyMs} ms
+              </p>
             )}
           </div>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        {/* Right: Minimal Utility Controls */}
+        <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+          {!isOnPortalRoot && (
+            <button
+              type="button"
+              onClick={handlePortalHome}
+              title={`Back to ${site.name} Home`}
+              aria-label={`Back to ${site.name} Home`}
+              className="inline-flex items-center gap-1.5 h-9 px-2.5 rounded-lg bg-white/6 hover:bg-white/12 text-slate-200 text-xs font-medium transition-colors"
+            >
+              <LayoutGrid className="w-3.5 h-3.5" />
+              <span className="hidden md:inline">Portal Home</span>
+            </button>
+          )}
           <button
-            onClick={handleCopy}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-white/8 hover:bg-white/14 text-xs font-medium text-slate-200 transition-colors"
+            type="button"
+            onClick={handleReload}
+            title="Reload"
+            aria-label="Reload"
+            className="inline-flex items-center justify-center h-9 w-9 rounded-lg bg-white/6 hover:bg-white/12 text-slate-200 transition-colors"
           >
-            {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-            {copied ? 'Copied' : 'Copy Link'}
+            <RefreshCw className={`w-3.5 h-3.5 ${frameLoading && !isMixedContent && site.supportsEmbed ? 'animate-spin' : ''}`} />
           </button>
           <button
-            onClick={() => setReloadTick((n) => n + 1)}
-            title="Reload inside viewer"
-            aria-label="Reload"
-            className="p-2 rounded-lg bg-white/8 hover:bg-white/14 text-slate-200 transition-colors"
+            type="button"
+            onClick={handleCopy}
+            title="Copy link"
+            aria-label="Copy link"
+            className="hidden sm:inline-flex items-center justify-center h-9 w-9 rounded-lg bg-white/6 hover:bg-white/12 text-slate-200 transition-colors"
           >
-            <RefreshCw className="w-4 h-4" />
+            {copied ? (
+              <Check className="w-3.5 h-3.5 text-emerald-400" />
+            ) : (
+              <Copy className="w-3.5 h-3.5" />
+            )}
           </button>
           {isSafe && (
             <a
               href={urlToOpen}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#F97316] hover:bg-[#EA580C] text-xs font-medium text-white transition-colors"
+              title="Open in browser tab"
+              aria-label="Open in browser tab"
+              className="inline-flex items-center gap-1.5 h-9 px-2.5 rounded-lg bg-white/6 hover:bg-white/12 text-slate-200 text-xs font-medium transition-colors"
             >
               <ExternalLink className="w-3.5 h-3.5" />
-              Open Full Browser
+              <span className="hidden sm:inline">Browser</span>
             </a>
           )}
           <button
-            onClick={() => {
-              setActiveUrl('');
-              onClose();
-            }}
+            type="button"
+            onClick={onClose}
+            title="Close"
             aria-label="Close portal viewer"
-            className="p-2 rounded-lg bg-white/8 hover:bg-white/14 text-white transition-colors"
+            className="inline-flex items-center justify-center h-9 w-9 rounded-lg bg-white/6 hover:bg-white/12 text-white transition-colors"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
-      </div>
 
-      {/* Mirror Switcher if multiple backup URLs exist */}
+        {/* Subtle loading sweep bar at the bottom edge of toolbar */}
+        {frameLoading && site.supportsEmbed && !isMixedContent && (
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 h-[2px] overflow-hidden bg-white/5">
+            <div className="fanta-scan-sweep h-full w-1/2 bg-gradient-to-r from-transparent via-[#F97316] to-transparent" />
+          </div>
+        )}
+      </header>
+
+      {/* Compact Mirror Switcher (only shown if multiple mirrors exist) */}
       {allMirrors.length > 1 && (
-        <div className="flex items-center gap-2 px-4 py-2 bg-[#0D1117] border-b border-white/8 overflow-x-auto no-scrollbar">
-          <span className="text-xs text-slate-400 shrink-0">Mirrors:</span>
+        <div className="flex items-center gap-1.5 px-3 py-1.5 bg-[#090C12] border-b border-white/8 overflow-x-auto no-scrollbar touch-scroll shrink-0">
+          <span className="text-[11px] text-slate-500 shrink-0 pr-1">Mirrors</span>
           {allMirrors.map((mirror, idx) => (
             <button
               key={mirror}
+              type="button"
               onClick={() => {
                 setActiveUrl(mirror);
+                setFrameLoading(true);
                 setReloadTick((n) => n + 1);
               }}
-              className={`px-3 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+              className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
                 urlToOpen === mirror
-                  ? 'bg-[#F97316] text-white'
-                  : 'bg-white/6 text-slate-300 hover:bg-white/12'
+                  ? 'bg-[#F97316]/20 text-[#FDBA74] border border-[#F97316]/45'
+                  : 'bg-white/5 text-slate-400 hover:text-white border border-transparent'
               }`}
             >
-              {idx === 0 ? 'Main' : `Mirror ${idx + 1}`} · {getHostnameLabel(mirror)}
+              {idx === 0 ? 'Main' : `M${idx + 1}`} · {getHostnameLabel(mirror)}
             </button>
           ))}
         </div>
       )}
 
       {/* Embedded Frame or Clean Open Fallback */}
-      <div className="relative flex-1 bg-[#090B0E]">
+      <div className="relative flex-1 bg-[#07090E] min-h-0">
         {!site.supportsEmbed || isMixedContent ? (
           <div className="h-full flex flex-col items-center justify-center p-6 text-center">
-            <div className="max-w-lg space-y-4">
+            <div className="max-w-md space-y-4">
               <h4 className="font-display text-2xl font-semibold text-white">{site.name}</h4>
-              <p className="text-sm text-slate-300 leading-relaxed">
+              <p className="text-sm text-slate-400 leading-relaxed">
                 {isMixedContent
-                  ? 'This BDIX server runs over plain HTTP while FanTa is served securely over HTTPS. Browsers prevent embedding HTTP frames inside HTTPS pages, so launch it directly for full-speed download & streaming.'
-                  : 'This portal opens best in its own window for full browsing and direct file downloads.'}
+                  ? 'This HTTP BDIX portal cannot be framed inside HTTPS pages by browsers. Open it in a full tab, or use FanTa on your local HTTP address for inside-app browsing.'
+                  : 'This portal opens best in its own window for full browsing and direct downloads.'}
               </p>
-              <div className="font-mono text-xs text-slate-400 break-all">{urlToOpen}</div>
-              <div className="pt-2 flex flex-wrap items-center justify-center gap-3">
+              <div className="font-mono text-xs text-slate-500 break-all px-3 py-2 rounded-lg bg-white/[0.03] border border-white/8">
+                {urlToOpen}
+              </div>
+              <div className="pt-2 flex flex-wrap items-center justify-center gap-2.5">
                 {isSafe && (
                   <a
                     href={urlToOpen}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex items-center gap-2 px-5 py-3 rounded-xl bg-[#F97316] hover:bg-[#EA580C] text-sm font-medium text-white transition-colors"
+                    className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#F97316] hover:bg-[#EA580C] text-sm font-medium text-white transition-colors"
                   >
                     <ExternalLink className="w-4 h-4" />
-                    Launch {site.name}
+                    Open {site.name}
                   </a>
                 )}
                 <button
+                  type="button"
                   onClick={handleCopy}
-                  className="inline-flex items-center gap-2 px-5 py-3 rounded-xl bg-white/8 hover:bg-white/14 text-sm font-medium text-slate-200 transition-colors"
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white/8 hover:bg-white/14 text-sm font-medium text-slate-200 transition-colors"
                 >
-                  <Copy className="w-4 h-4" />
-                  Copy URL for Download Manager
+                  {copied ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
+                  {copied ? 'Copied' : 'Copy Link'}
+                </button>
+                <button
+                  type="button"
+                  onClick={onGoHome}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white/8 hover:bg-white/14 text-sm font-medium text-slate-200 transition-colors"
+                >
+                  <Home className="w-4 h-4" />
+                  Back Home
                 </button>
               </div>
             </div>
@@ -169,9 +275,10 @@ export const PortalViewerModal: React.FC<PortalViewerModalProps> = ({
             key={`${urlToOpen}-${reloadTick}`}
             src={urlToOpen}
             title={site.name}
+            onLoad={() => setFrameLoading(false)}
             className="w-full h-full border-0 bg-white"
-            allow="autoplay; fullscreen; picture-in-picture"
-            sandbox="allow-scripts allow-same-origin allow-forms allow-downloads allow-popups"
+            allow="autoplay; fullscreen; picture-in-picture; encrypted-media"
+            sandbox="allow-scripts allow-same-origin allow-forms allow-downloads allow-popups allow-presentation"
             referrerPolicy="no-referrer-when-downgrade"
           />
         )}

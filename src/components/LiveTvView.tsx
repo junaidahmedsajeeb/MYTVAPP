@@ -25,7 +25,7 @@ interface LiveTvViewProps {
   activeChannel: TVChannel | null;
   playerMode: PlayerMode;
   onSelectChannel: (channel: TVChannel) => void;
-  onOpenPortalModal: (site: BdixSite) => void;
+  onOpenPortalModal: (site: BdixSite, initialUrl?: string) => void;
   onPlayerModeChange: (mode: PlayerMode) => void;
   onPrevChannel: () => void;
   onNextChannel: () => void;
@@ -670,8 +670,8 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
         return (
           <section key={section.id} ref={channelGridRef} className="space-y-4 sm:space-y-6 scroll-mt-20">
             <div className="flex flex-col items-center gap-4">
-              <div className="flex items-center gap-3">
-                <h2 className="font-display text-2xl font-semibold text-white text-center">
+              <div className="flex flex-wrap items-center justify-center gap-2.5">
+                <h2 className="font-display text-xl sm:text-2xl font-semibold text-white text-center">
                   {selectedCategory === 'All'
                     ? section.title || 'All Channels'
                     : selectedCategory === 'Working'
@@ -681,6 +681,18 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
                 <span className="text-xs text-slate-400 tabular-nums">
                   ({filteredChannels.length})
                 </span>
+                {(selectedCategory !== 'All' || searchQuery.trim()) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedCategory('All');
+                      setSearchQuery('');
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-white/8 hover:bg-white/14 text-[11px] font-medium text-[#FDBA74] transition-colors"
+                  >
+                    Show All
+                  </button>
+                )}
               </div>
 
               {features.showSearchBar && (
