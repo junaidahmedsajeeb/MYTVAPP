@@ -32,10 +32,16 @@ export const PortalViewerModal: React.FC<PortalViewerModalProps> = ({
   const [copied, setCopied] = useState(false);
   const [frameLoading, setFrameLoading] = useState(true);
   const [showCodecTip, setShowCodecTip] = useState(true);
+  const [embedStatus, setEmbedStatus] = useState<{
+    checking: boolean;
+    allowed: boolean;
+    reason?: string;
+  }>({ checking: false, allowed: true });
 
   useEffect(() => {
     if (!site) {
       setActiveUrl('');
+      setEmbedStatus({ checking: false, allowed: true });
       return;
     }
     const startUrl = initialUrl && isSafeHttpUrl(initialUrl) ? initialUrl : site.url;
@@ -43,6 +49,46 @@ export const PortalViewerModal: React.FC<PortalViewerModalProps> = ({
     setFrameLoading(true);
     setShowCodecTip(true);
   }, [site?.id, initialUrl, site?.url]);
+
+  useEffect(() => {
+    if (!site) return;
+    const target = activeUrl && isSafeHttpUrl(activeUrl) ? activeUrl : site.url;
+    if (!site.supportsEmbed || /discoveryftp\.net/i.test(target)) {
+      setEmbedStatus({
+        checking: false,
+        allowed: false,
+        reason: 'This portal blocks embedded viewing. Tap Open below to launch directly in your browser.',
+      });
+      setFrameLoading(false);
+      return;
+    }
+    if (typeof window !== 'undefined' && window.location.protocol === 'https:' && target.startsWith('http://')) {
+      setEmbedStatus({ checking: false, allowed: false });
+      setFrameLoading(false);
+      return;
+    }
+
+    let cancelled = false;
+    setEmbedStatus({ checking: true, allowed: true });
+    fetch(`/api/site/embed-check?url=${encodeURIComponent(target)}`, { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { embedAllowed?: boolean; reason?: string } | null) => {
+        if (cancelled) return;
+        if (data && data.embedAllowed === false) {
+          setEmbedStatus({ checking: false, allowed: false, reason: data.reason });
+          setFrameLoading(false);
+        } else {
+          setEmbedStatus({ checking: false, allowed: true });
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setEmbedStatus({ checking: false, allowed: true });
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [site, activeUrl]);
 
   useEffect(() => {
     if (!site) return;
@@ -61,6 +107,7 @@ export const PortalViewerModal: React.FC<PortalViewerModalProps> = ({
     typeof window !== 'undefined' &&
     window.location.protocol === 'https:' &&
     urlToOpen.startsWith('http://');
+  const cannotEmbed = !site.supportsEmbed || isMixedContent || !embedStatus.allowed;
 
   const isOnPortalRoot = urlToOpen === site.url;
   const allMirrors = Array.from(
@@ -195,7 +242,7 @@ export const PortalViewerModal: React.FC<PortalViewerModalProps> = ({
         </div>
 
         {/* Subtle loading sweep bar at the bottom edge of toolbar */}
-        {frameLoading && site.supportsEmbed && !isMixedContent && (
+        {(frameLoading || embedStatus.checking) && !cannotEmbed && (
           <div className="pointer-events-none absolute inset-x-0 bottom-0 h-[2px] overflow-hidden bg-white/5">
             <div className="fanta-scan-sweep h-full w-1/2 bg-gradient-to-r from-transparent via-[#F97316] to-transparent" />
           </div>
@@ -229,16 +276,16 @@ export const PortalViewerModal: React.FC<PortalViewerModalProps> = ({
 
       {/* Embedded Frame or Clean Open Fallback */}
       <div className="relative flex-1 bg-[#07090E] min-h-0">
-        {!site.supportsEmbed || isMixedContent ? (
-          <div className="h-full flex flex-col items-center justify-center p-6 text-center">
-            <div className="max-w-md space-y-4">
+        {cannotEmbed ? (
+          <div className="h-full flex flex-col items-center justify-center p-6 text-center bg-gradient-to-br from-[#231B38]/60 via-[#0E121D] to-[#080A0F]">
+            <div className="max-w-md space-y-4 rounded-3xl bg-white/[0.05] border border-white/12 p-7 sm:p-8 shadow-2xl">
               <h4 className="font-display text-2xl font-semibold text-white">{site.name}</h4>
-              <p className="text-sm text-slate-400 leading-relaxed">
+              <p className="text-sm text-slate-300 leading-relaxed">
                 {isMixedContent
                   ? 'This HTTP BDIX portal cannot be framed inside HTTPS pages by browsers. Open it in a full tab, or use FanTa on your local HTTP address for inside-app browsing.'
-                  : 'This portal opens best in its own window for full browsing and direct downloads.'}
+                  : embedStatus.reason || 'This portal blocks embedded viewing. Open it directly in your browser for full movie streaming and fast downloads.'}
               </p>
-              <div className="font-mono text-xs text-slate-500 break-all px-3 py-2 rounded-lg bg-white/[0.03] border border-white/8">
+              <div className="font-mono text-xs text-slate-400 break-all px-3 py-2 rounded-xl bg-black/35 border border-white/10">
                 {urlToOpen}
               </div>
               <div className="pt-2 flex flex-wrap items-center justify-center gap-2.5">
@@ -247,7 +294,7 @@ export const PortalViewerModal: React.FC<PortalViewerModalProps> = ({
                     href={urlToOpen}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#F97316] hover:bg-[#EA580C] text-sm font-medium text-white transition-colors"
+                    className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#F97316] hover:bg-[#EA580C] text-sm font-semibold text-white transition-colors shadow-lg"
                   >
                     <ExternalLink className="w-4 h-4" />
                     Open {site.name}
@@ -256,7 +303,7 @@ export const PortalViewerModal: React.FC<PortalViewerModalProps> = ({
                 <button
                   type="button"
                   onClick={handleCopy}
-                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white/8 hover:bg-white/14 text-sm font-medium text-slate-200 transition-colors"
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/18 text-sm font-medium text-slate-100 transition-colors"
                 >
                   {copied ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
                   {copied ? 'Copied' : 'Copy Link'}
@@ -271,6 +318,11 @@ export const PortalViewerModal: React.FC<PortalViewerModalProps> = ({
                 </button>
               </div>
             </div>
+          </div>
+        ) : embedStatus.checking ? (
+          <div className="h-full flex flex-col items-center justify-center gap-3 bg-[#080A0F]">
+            <div className="w-7 h-7 rounded-full border-2 border-white/15 border-t-[#F97316] animate-spin" />
+            <p className="text-xs text-slate-400">Checking {site.name}...</p>
           </div>
         ) : (
           <>

@@ -955,10 +955,41 @@ async function startServer() {
     }
   }
 
+  const sanitizePublicSite = (site: BdixSite): BdixSite => {
+    const out: BdixSite = { ...site };
+    if (/panel\.stctvbd|STC_Phone\.apk|REST API/i.test(out.description || '')) {
+      out.description = 'Fast local live TV portal with Bangla, Sports, News, Indian & Entertainment channels.';
+    }
+    if (out.backupUrls) {
+      out.backupUrls = out.backupUrls.filter((u) => !/panel\.stctvbd\.com\/login/i.test(u));
+    }
+    if (/discoveryftp\.net/i.test(out.url) || out.id === 'site-discovery') {
+      out.supportsEmbed = false;
+      const merged = Array.from(
+        new Set([
+          'https://movies.discoveryftp.net/m',
+          'http://movies.discoveryftp.net/m',
+          ...(out.backupUrls || []),
+          out.url,
+        ])
+      ).filter(isSafeHttpUrl);
+      out.backupUrls = merged.filter((u) => u !== out.url);
+    }
+    return out;
+  };
+
   app.get('/api/bootstrap', (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
+    const clean = stripSecrets(db);
+    const cleanApk = { ...clean.apkRelease };
+    if (/STC_Phone\.apk|panel\.stctvbd/i.test(cleanApk.changelog || '')) {
+      cleanApk.changelog =
+        'Unified FanTa streaming player with live TV, direct movie & FTP shelves, swipe channel switching, Smart TV remote mode, fullscreen landscape rotation, and smart online-first sorting.';
+    }
     res.json({
-      ...stripSecrets(db),
+      ...clean,
+      sites: (clean.sites || []).map(sanitizePublicSite),
+      apkRelease: cleanApk,
       reachability: serverReachability,
       featured: buildFeaturedLineup(),
     });
@@ -2272,6 +2303,13 @@ async function startServer() {
       }
 
       if (!posterUrl) continue; // Only include items with real poster thumbnails!
+      if (
+        /\/icons\/[^/]+\.gif(\?|$)/i.test(posterUrl) ||
+        /\/(favicon|folder|blank|back|unknown)\.(gif|png|ico)(\?|$)/i.test(posterUrl) ||
+        /\.(html?|php|cgi)$/i.test(absUrl.split('?')[0]) && /nginx|debian|apache|index\./i.test(absUrl)
+      ) {
+        continue;
+      }
 
       const altMatch = innerHtml.match(/alt=["']([^"']{3,90})["']/i);
       const rawText = innerHtml
@@ -2286,9 +2324,10 @@ async function startServer() {
       const titleCandidate = (rawText.length >= 3 ? rawText : altMatch?.[1] || '').trim();
       if (!titleCandidate || titleCandidate.length < 3 || titleCandidate.length > 90) continue;
       if (
-        /^(home|login|register|contact|about|menu|search|privacy|terms|view all|parent directory|name|last modified|size|description|movies|series|next|prev|previous|page \d+|circleftp\.net|logo|main|new|live|old|ftp|tv|server \d+|advertisement)$/i.test(
+        /^(home|login|register|contact|about|menu|search|privacy|terms|view all|parent directory|name|last modified|size|description|movies|series|next|prev|previous|page \d+|circleftp\.net|logo|main|new|live|old|ftp|tv|server \d+|advertisement|file--server|index\.nginx-debian\.html)$/i.test(
           titleCandidate
         ) ||
+        /\.html?$/i.test(titleCandidate) ||
         /\b(new server fast searching|hd server hd movies only|advertisement|sponsored)\b/i.test(
           titleCandidate
         ) ||
@@ -2334,6 +2373,121 @@ async function startServer() {
     return out;
   };
 
+  const parseDiscoveryFtpCards = (html: string, baseUrl: string, site: BdixSite): LiveCatalogRecord[] => {
+    const out: LiveCatalogRecord[] = [];
+    const seen = new Set<string>();
+    const now = Date.now();
+    const decodeEnt = (s: string) =>
+      s
+        .replace(/&amp;/gi, '&')
+        .replace(/&quot;/gi, '"')
+        .replace(/&#39;|&#8217;|&#x27;/gi, "'")
+        .replace(/&nbsp;/gi, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+
+    // Match modern movies.discoveryftp.net/m & DFlix card anchors with real poster images
+    const anchorRe = /<a\s+[^>]*href=["']([^"'#]+)["'][^>]*>([\s\S]*?)<\/a>/gi;
+    let m: RegExpExecArray | null;
+    while ((m = anchorRe.exec(html)) !== null && out.length < 48) {
+      const rawHref = m[1].trim();
+      const inner = m[2];
+      if (
+        !rawHref ||
+        rawHref === '/' ||
+        rawHref === '../' ||
+        /^(javascript:|mailto:)/i.test(rawHref) ||
+        /\/(login|register|logout|search|faq|dmca|contact|about)(\/|$|\?)/i.test(rawHref)
+      ) {
+        continue;
+      }
+      let absUrl = '';
+      try {
+        absUrl = new URL(rawHref, baseUrl).toString();
+      } catch {
+        continue;
+      }
+      if (!isSafeHttpUrl(absUrl) || seen.has(absUrl)) continue;
+
+      const context = html.slice(
+        Math.max(0, m.index - 180),
+        Math.min(html.length, m.index + m[0].length + 220)
+      );
+      const imgM =
+        inner.match(/<img[^>]+(?:data-src|data-lazy-src|data-original|src)=["']([^"']+)["']/i) ||
+        inner.match(/background-image\s*:\s*url\(["']?([^"')]+)["']?\)/i) ||
+        context.match(/<img[^>]+(?:data-src|data-lazy-src|data-original|src)=["']([^"']+)["']/i);
+      if (!imgM?.[1] || imgM[1].startsWith('data:')) continue;
+
+      let absPoster = '';
+      try {
+        absPoster = new URL(imgM[1].trim(), baseUrl).toString();
+      } catch {
+        continue;
+      }
+      if (!isSafeHttpUrl(absPoster)) continue;
+      if (/\/(logo|favicon|icon|avatar|banner-ad|ads-image)\b/i.test(absPoster)) continue;
+
+      const altM = inner.match(/alt=["']([^"']{2,100})["']/i);
+      const headingM = inner.match(/<(?:h[1-6]|div|p|span)[^>]*class=["'][^"']*(?:title|name|caption)[^"']*["'][^>]*>([\s\S]*?)<\/(?:h[1-6]|div|p|span)>/i);
+      const plainText = decodeEnt(inner.replace(/<[^>]+>/g, ' '));
+      const plainCtx = decodeEnt(context.replace(/<[^>]+>/g, ' '));
+
+      let rawTitle = decodeEnt((headingM?.[1] || '').replace(/<[^>]+>/g, ' ')) || decodeEnt(altM?.[1] || '') || plainText;
+      rawTitle = rawTitle
+        .replace(/\b(4K|2160P|1080P|720P|480P)\b/gi, '')
+        .replace(/\b(WEB-?DL|WEBRIP|BLURAY|HDRIP|HDTC|CAMRIP|DUAL|AUDIO|HINDI|ENGLISH)\b/gi, '')
+        .replace(/\b\d+(?:\.\d+)?[KM]\b/gi, '')
+        .replace(/\b(19|20)\d{2}\b/g, '')
+        .replace(/\s{2,}/g, ' ')
+        .trim();
+      if (!rawTitle || rawTitle.length < 2 || rawTitle.length > 90) continue;
+      if (/^(home|movies|series|anime|games|software|login|next|prev|view all|dflix|discovery)$/i.test(rawTitle)) continue;
+
+      // Capture stacked quality badges (e.g. "1080P WEB-DL DUAL|4K WEB-DL")
+      const qualTokens = Array.from(
+        new Set(
+          (plainText + ' ' + plainCtx.slice(0, 140)).match(
+            /\b(?:4K|2160P|1080P|720P)(?:\s+(?:WEB-?DL|BLURAY|HDRIP|WEBRIP))?(?:\s+DUAL)?\b/gi
+          ) || []
+        )
+      )
+        .map((q) => q.replace(/\s+/g, ' ').toUpperCase())
+        .slice(0, 2);
+      const quality = qualTokens.join('|') || extractQualityTag(plainCtx) || '1080P';
+      const year = extractYearTag(plainText) || extractYearTag(plainCtx) || '2026';
+      const viewM =
+        plainText.match(/\b(\d+(?:\.\d+)?[KM])\b/) ||
+        plainCtx.match(/\b(\d+(?:\.\d+)?[KM])\b/);
+      const views = viewM?.[1];
+
+      const isPlayable = /\.(mp4|mkv|webm|m3u8)(\?|$)/i.test(absUrl);
+      const { firstSeenAt, isNew } = stampFirstSeen(absUrl, now - out.length * 1000);
+      seen.add(absUrl);
+      out.push({
+        id: `live-${site.id}-${crypto.createHash('md5').update(absUrl).digest('hex').slice(0, 8)}`,
+        title: rawTitle,
+        subtitle: `Live from ${site.name}`,
+        category: guessMediaCategory(`${rawTitle} ${absUrl} ${plainCtx.slice(0, 80)}`),
+        siteId: site.id,
+        serverName: 'Discovery FTP',
+        url: absUrl,
+        downloadUrl: isPlayable ? absUrl : undefined,
+        posterUrl: toProxiedPosterUrl(absPoster),
+        year,
+        views,
+        quality,
+        language: /dual/i.test(quality) ? 'Dual Audio' : 'HD Stream',
+        accentHex: '#A855F7',
+        playableDirect: isPlayable,
+        isLiveFetched: true,
+        isNew: isNew || out.length < 10,
+        firstSeenAt,
+      });
+    }
+    return out;
+  };
+
   async function refreshLiveCatalog(force = false): Promise<LiveCatalogRecord[]> {
     const now = Date.now();
     // Reuse recent cache for 2 minutes unless forced
@@ -2343,13 +2497,23 @@ async function startServer() {
 
     const pulled: LiveCatalogRecord[] = [];
     const allowBdixScrape = process.env.ALLOW_BDIX_SCRAPE === 'true';
-    const targetSites = db.sites.filter((s) => s.isActive && s.isPrimary).slice(0, 10);
+    const targetSites = db.sites
+      .filter(
+        (s) =>
+          s.isActive &&
+          (s.isPrimary || s.category === 'Movies & Series' || s.category === 'FTP Storage')
+      )
+      .slice(0, 14);
 
     await Promise.all(
       targetSites.map(async (site) => {
+        const extraUrls =
+          /discoveryftp\.net/i.test(site.url) || site.id === 'site-discovery'
+            ? ['https://movies.discoveryftp.net/m', 'http://movies.discoveryftp.net/m', 'https://dflix.discoveryftp.net']
+            : [];
         const urlsToTry = Array.from(
-          new Set([site.url, ...(site.backupUrls || [])].filter((u) => isSafeHttpUrl(u)))
-        ).slice(0, 2);
+          new Set([...extraUrls, site.url, ...(site.backupUrls || [])].filter((u) => isSafeHttpUrl(u)))
+        ).slice(0, 4);
 
         for (const targetUrl of urlsToTry) {
           let parsed: URL;
@@ -2476,11 +2640,18 @@ async function startServer() {
 
             const resp = await fetch(parsed.toString(), {
               signal: controller.signal,
-              headers: { 'User-Agent': 'Mozilla/5.0 FanTaMediaBot/1.0' },
+              headers: {
+                'User-Agent':
+                  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+                Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+                'Accept-Language': 'en-US,en;q=0.9',
+              },
             });
             if (!resp.ok) continue;
-            const html = (await resp.text()).slice(0, 350_000);
-            const parsedCards = parsePosterHtmlCards(html, parsed.toString(), site);
+            const html = (await resp.text()).slice(0, 450_000);
+            const parsedCards = parsed.hostname.includes('discoveryftp.net')
+              ? parseDiscoveryFtpCards(html, resp.url || parsed.toString(), site)
+              : parsePosterHtmlCards(html, resp.url || parsed.toString(), site);
             if (parsedCards.length > 0) {
               pulled.push(...parsedCards);
               break;
@@ -2501,7 +2672,7 @@ async function startServer() {
     }
     const sorted = Array.from(dedup.values())
       .sort((a, b) => b.firstSeenAt - a.firstSeenAt)
-      .slice(0, 120);
+      .slice(0, 180);
 
     if (sorted.length > 0) {
       lastLiveCatalog = sorted;
@@ -2589,18 +2760,92 @@ async function startServer() {
     void refreshLiveCatalog(true);
   }, 15 * 60 * 1000);
 
-  // Live catalog endpoint: ALWAYS returns cached items instantly so browsing never slows down.
-  // Live scraping + poster downloads run strictly in the background.
-  app.get('/api/catalog/live-items', (req, res) => {
+  // Live catalog endpoint: waits briefly on cold start (empty cache) so first paint gets real posters immediately.
+  app.get('/api/catalog/live-items', async (req, res) => {
     const force = req.query.force === '1';
-    if (force || lastLiveCatalog.length === 0 || Date.now() - lastCatalogSyncAt > 15 * 60 * 1000) {
+    if (lastLiveCatalog.length === 0) {
+      const refreshPromise = refreshLiveCatalog(force);
+      const timeoutPromise = new Promise<void>((resolve) => setTimeout(resolve, 4500));
+      await Promise.race([refreshPromise, timeoutPromise]);
+    } else if (force || Date.now() - lastCatalogSyncAt > 15 * 60 * 1000) {
       void refreshLiveCatalog(force);
     }
+    res.setHeader('Cache-Control', 'no-store');
     res.json({
       items: lastLiveCatalog,
-      syncing: posterPrewarmRunning,
+      syncing: lastLiveCatalog.length === 0 || posterPrewarmRunning,
       checkedAt: lastCatalogSyncAt ? new Date(lastCatalogSyncAt).toISOString() : new Date().toISOString(),
     });
+  });
+
+  // SSRF-safe iframe embed capability detector (prevents grey sad-page icons in PortalViewerModal)
+  const embedCheckCache = new Map<string, { embedAllowed: boolean; reason?: string; checkedAt: number }>();
+  app.get('/api/site/embed-check', async (req, res) => {
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+    if (!rawUrl || !isSafeHttpUrl(rawUrl)) {
+      res.status(400).json({ ok: false, embedAllowed: false, error: 'Valid http(s) URL required.' });
+      return;
+    }
+    let parsed: URL;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      res.status(400).json({ ok: false, embedAllowed: false, error: 'Invalid URL.' });
+      return;
+    }
+    if (!isAllowedCatalogPageHost(parsed.hostname)) {
+      res.status(403).json({ ok: false, embedAllowed: false, error: 'Host not in registered server list.' });
+      return;
+    }
+    // Known portals that refuse iframe embedding
+    if (/discoveryftp\.net$/i.test(parsed.hostname) || parsed.hostname.toLowerCase().endsWith('.discoveryftp.net')) {
+      res.json({
+        ok: true,
+        embedAllowed: false,
+        reason: 'Discovery FTP blocks embedded viewing. Tap Open to launch directly in your browser.',
+      });
+      return;
+    }
+    const cached = embedCheckCache.get(parsed.origin);
+    if (cached && Date.now() - cached.checkedAt < 10 * 60 * 1000) {
+      res.json({ ok: true, embedAllowed: cached.embedAllowed, reason: cached.reason });
+      return;
+    }
+    const allowBdixScrape = process.env.ALLOW_BDIX_SCRAPE === 'true';
+    if (!allowBdixScrape && isPrivateOrLocalHostname(parsed.hostname)) {
+      res.json({ ok: true, embedAllowed: true });
+      return;
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3500);
+    try {
+      const resp = await fetch(parsed.toString(), {
+        method: 'GET',
+        redirect: 'follow',
+        signal: controller.signal,
+        headers: {
+          'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+        },
+      });
+      const xfo = (resp.headers.get('x-frame-options') || '').toLowerCase();
+      const csp = (resp.headers.get('content-security-policy') || '').toLowerCase();
+      const hasFrameAncestorsBlock = /frame-ancestors\s+(?:'none'|'self'|https?:)/i.test(csp);
+      const blocked = xfo.includes('deny') || xfo.includes('sameorigin') || hasFrameAncestorsBlock;
+      const entry = {
+        embedAllowed: !blocked,
+        reason: blocked
+          ? 'This portal restricts embedded viewing for security. Open it directly in a new tab.'
+          : undefined,
+        checkedAt: Date.now(),
+      };
+      embedCheckCache.set(parsed.origin, entry);
+      res.json({ ok: true, embedAllowed: entry.embedAllowed, reason: entry.reason });
+    } catch {
+      res.json({ ok: true, embedAllowed: true });
+    } finally {
+      clearTimeout(timer);
+    }
   });
 
   // SSRF-safe Direct Media Stream & Download URL Resolver for FTP / Movie Detail Pages

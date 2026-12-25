@@ -78,14 +78,19 @@ function isAdOrBannerItem(item: MediaCatalogItem): boolean {
   const title = (item.title || '').trim();
   const poster = (item.posterUrl || '').trim();
   if (
-    /^(logo|main|new|live|old|ftp|tv|advertisement)$/i.test(title) ||
+    /^(logo|main|new|live|old|ftp|tv|advertisement|file--server|parent directory)$/i.test(title) ||
+    /index\.nginx|debian\.html|\.html?$/i.test(title) ||
     /\b(new server fast searching|hd server hd movies only|advertisement|sponsored|discount)\b/i.test(
       title
     )
   ) {
     return true;
   }
-  if (/\/image\/(circle|main|logo|new|hd|ads-?image)\b/i.test(poster)) {
+  if (
+    /\/image\/(circle|main|logo|new|hd|ads-?image)\b/i.test(poster) ||
+    /\/icons\/[^/]+\.gif/i.test(poster) ||
+    /%2Ficons%2F[^%]+%2Egif|%2Ficons%2F.*\.gif/i.test(poster)
+  ) {
     return true;
   }
   return false;
@@ -100,6 +105,15 @@ function cleanDisplayTitle(raw: string): string {
       .replace(/\s{2,}/g, ' ')
       .trim() || raw
   );
+}
+
+function splitQualityBadges(raw?: string): string[] {
+  if (!raw) return [];
+  return raw
+    .split(/[|,]/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .slice(0, 2);
 }
 
 async function resolveBestDownloadUrl(item: MediaCatalogItem): Promise<string> {
@@ -166,7 +180,6 @@ const PosterCard: React.FC<PosterCardProps> = ({
     }
   }, [item.id, activeSrc, onLoaded]);
 
-  // Stall guard: switch direct <-> proxy route or hide broken card cleanly
   useEffect(() => {
     if (imgLoaded || imgFailed || !activeSrc) return;
     const timer = window.setTimeout(() => {
@@ -182,7 +195,7 @@ const PosterCard: React.FC<PosterCardProps> = ({
         setImgFailed(true);
         onBroken?.(item.id);
       }
-    }, 6000);
+    }, 6500);
     return () => window.clearTimeout(timer);
   }, [imgLoaded, imgFailed, activeSrc, candidateIdx, candidates.length, item.id, onLoaded, onBroken]);
 
@@ -203,12 +216,13 @@ const PosterCard: React.FC<PosterCardProps> = ({
   const displayTitle = cleanDisplayTitle(item.title);
   const viewsFromTitle = item.title.match(/\b(\d[\d,.]*[KM]?\s*views?)\b/i)?.[1];
   const rightMeta = item.views || viewsFromTitle || item.serverName.replace('DiscoveryFTP', 'DFlix');
+  const qualityBadges = splitQualityBadges(item.quality);
   const cleanedItem = { ...item, title: displayTitle };
 
   return (
     <div
       style={{ animationDelay: `${Math.min(idx * 24, 160)}ms` }}
-      className="fanta-stagger-card fanta-card-lift group relative aspect-[2/3] w-full rounded-xl overflow-hidden text-left border border-white/10 hover:border-[var(--fanta-accent,#F97316)]/75 bg-[#121721]"
+      className="fanta-stagger-card fanta-card-lift group relative aspect-[2/3] w-full rounded-xl overflow-hidden text-left border border-white/15 hover:border-white/40 bg-[#141724] shadow-[0_14px_30px_-14px_rgba(0,0,0,0.8)]"
     >
       <button
         type="button"
@@ -217,7 +231,7 @@ const PosterCard: React.FC<PosterCardProps> = ({
         aria-label={displayTitle}
       >
         {!imgLoaded && (
-          <div className="absolute inset-0 bg-gradient-to-br from-[#1A202C] via-[#131823] to-[#0D111A] animate-pulse" />
+          <div className="absolute inset-0 bg-gradient-to-br from-[#28243D] via-[#1A1C2D] to-[#111320] animate-pulse" />
         )}
 
         <img
@@ -232,45 +246,50 @@ const PosterCard: React.FC<PosterCardProps> = ({
             onLoaded?.(item.id);
           }}
           onError={handleImgError}
-          className={`w-full h-full object-cover transition-all duration-300 ease-out group-hover:scale-105 ${
+          className={`w-full h-full object-cover transition-transform duration-300 ease-out group-hover:scale-105 ${
             imgLoaded ? 'opacity-100' : 'opacity-0'
           }`}
         />
 
-        <div className="absolute inset-0 bg-gradient-to-t from-[#080A0F] via-[#080A0F]/28 to-transparent pointer-events-none" />
+        {/* Cinema bottom scrim matching DiscoveryFTP movie card look */}
+        <div className="absolute inset-0 bg-gradient-to-t from-[#0A0C14]/95 via-[#0A0C14]/25 to-transparent pointer-events-none" />
 
-        {/* Quiet Top Meta */}
+        {/* Top Row: subtle NEW badge (left) + stacked frosted quality badges (right) */}
         <div className="absolute top-2 left-2 right-2 flex items-start justify-between gap-1.5 pointer-events-none">
           {item.isNew ? (
-            <span
-              className="px-1.5 py-0.5 rounded text-[10px] font-bold uppercase tracking-wide text-white shadow"
-              style={{ backgroundColor: 'var(--fanta-accent, #F97316)' }}
-            >
+            <span className="px-1.5 py-0.5 rounded bg-[#F97316] text-[9.5px] font-bold uppercase tracking-wide text-white shadow">
               New
             </span>
           ) : (
             <span />
           )}
-          {item.quality && (
-            <span className="px-1.5 py-0.5 rounded bg-black/75 border border-white/15 text-[10px] font-semibold tracking-tight text-white/95 uppercase max-w-[70%] truncate">
-              {item.quality}
-            </span>
+          {qualityBadges.length > 0 && (
+            <div className="flex flex-col items-end gap-1 max-w-[78%]">
+              {qualityBadges.map((q) => (
+                <span
+                  key={q}
+                  className="px-1.5 py-0.5 rounded bg-[#141720]/82 border border-white/20 text-[9.5px] font-bold tracking-tight text-white uppercase truncate max-w-full shadow"
+                >
+                  {q}
+                </span>
+              ))}
+            </div>
           )}
         </div>
 
-        {/* Bottom Title + Year / Size */}
+        {/* Bottom Title + Lime Year (left) & Views / Size (right) */}
         <div className="absolute inset-x-0 bottom-0 p-2.5 sm:p-3 space-y-1.5">
-          <h4 className="font-display text-[13px] sm:text-sm font-semibold text-white leading-snug line-clamp-2 drop-shadow">
+          <h4 className="font-display text-[13px] sm:text-[13.5px] font-semibold text-white leading-snug line-clamp-2 drop-shadow">
             {displayTitle}
           </h4>
-          <div className="pt-1 border-t border-white/12 flex items-center justify-between gap-2 text-[11px] font-medium tabular-nums">
+          <div className="pt-1.5 border-t border-white/15 flex items-center justify-between gap-2 text-[11px] font-semibold tabular-nums">
             <span className="text-lime-400">{item.year || '2026'}</span>
-            <span className="text-slate-200 truncate">{rightMeta}</span>
+            <span className="text-white/95 truncate">{rightMeta}</span>
           </div>
         </div>
       </button>
 
-      {/* Instant Hover / Focus Play & Download Actions */}
+      {/* Center Hover / Focus Quick Play & Download Controls */}
       <div className="absolute inset-x-0 top-1/2 -translate-y-1/2 flex items-center justify-center gap-2 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity duration-200 pointer-events-none">
         {onPlayDirect && (
           <button
@@ -281,8 +300,7 @@ const PosterCard: React.FC<PosterCardProps> = ({
             }}
             title="Play directly"
             aria-label={`Play ${displayTitle}`}
-            className="pointer-events-auto w-11 h-11 rounded-full text-white flex items-center justify-center shadow-2xl hover:scale-105 active:scale-95 transition-transform"
-            style={{ backgroundColor: 'var(--fanta-accent, #F97316)' }}
+            className="pointer-events-auto w-11 h-11 rounded-full bg-[#F97316] text-white flex items-center justify-center shadow-2xl hover:scale-105 active:scale-95 transition-transform"
           >
             <Play className="w-5 h-5 fill-current ml-0.5" />
           </button>
@@ -297,7 +315,7 @@ const PosterCard: React.FC<PosterCardProps> = ({
             }}
             title="Download directly"
             aria-label={`Download ${displayTitle}`}
-            className="pointer-events-auto w-10 h-10 rounded-full bg-black/82 border border-white/25 text-white flex items-center justify-center shadow-xl hover:bg-black hover:scale-105 active:scale-95 transition-transform disabled:opacity-60"
+            className="pointer-events-auto w-10 h-10 rounded-full bg-black/82 border border-white/30 text-white flex items-center justify-center shadow-xl hover:bg-black hover:scale-105 active:scale-95 transition-transform disabled:opacity-60"
           >
             {isDownloading ? (
               <Loader2 className="w-4 h-4 animate-spin" />
@@ -311,9 +329,10 @@ const PosterCard: React.FC<PosterCardProps> = ({
   );
 };
 
-interface PosterShelfRowProps {
+interface GlassShelfProps {
   title: string;
   items: MediaCatalogItem[];
+  variant: 'carousel' | 'grid';
   isTrending?: boolean;
   isFirstShelf?: boolean;
   downloadingId: string | null;
@@ -325,9 +344,10 @@ interface PosterShelfRowProps {
   onBroken: (id: string) => void;
 }
 
-const PosterShelfRow: React.FC<PosterShelfRowProps> = ({
+const GlassShelf: React.FC<GlassShelfProps> = ({
   title,
   items,
+  variant,
   isTrending,
   isFirstShelf = false,
   downloadingId,
@@ -343,74 +363,87 @@ const PosterShelfRow: React.FC<PosterShelfRowProps> = ({
   const scrollBy = (dir: -1 | 1) => {
     const el = trackRef.current;
     if (!el) return;
-    el.scrollBy({ left: dir * Math.max(el.clientWidth * 0.78, 280), behavior: 'smooth' });
+    el.scrollBy({ left: dir * Math.max(el.clientWidth * 0.8, 300), behavior: 'smooth' });
   };
 
   return (
-    <div className="space-y-3">
+    <div className="rounded-2xl sm:rounded-3xl bg-white/[0.065] border border-white/[0.12] p-3.5 sm:p-5 shadow-[0_18px_48px_-24px_rgba(0,0,0,0.85)] space-y-3.5">
       <div className="flex items-center justify-between gap-3 px-0.5">
-        <h3 className="font-display text-lg sm:text-xl font-semibold text-white flex items-center gap-2">
-          {isTrending && (
-            <Flame
-              className="w-5 h-5 shrink-0"
-              style={{ color: 'var(--fanta-accent, #F97316)' }}
-            />
-          )}
+        <h3 className="font-display text-base sm:text-lg font-semibold text-white flex items-center gap-2">
+          {isTrending && <Flame className="w-4 h-4 sm:w-5 sm:h-5 text-[#F97316] shrink-0" />}
           {title}
         </h3>
         <button
           type="button"
           onClick={onViewAll}
-          className="text-xs sm:text-sm font-semibold transition-opacity hover:opacity-80 whitespace-nowrap shrink-0"
-          style={{ color: 'var(--fanta-accent, #F97316)' }}
+          className="text-xs font-semibold text-white/80 hover:text-[#FDBA74] transition-colors whitespace-nowrap shrink-0"
         >
           View All ({items.length})
         </button>
       </div>
 
-      <div className="relative group/row">
-        <button
-          type="button"
-          onClick={() => scrollBy(-1)}
-          aria-label={`Scroll ${title} left`}
-          className="hidden md:flex absolute left-2 top-1/2 -translate-y-1/2 z-10 w-10 h-10 rounded-full bg-black/75 border border-white/20 text-white items-center justify-center opacity-0 group-hover/row:opacity-100 hover:bg-black transition-opacity"
-        >
-          <ChevronLeft className="w-5 h-5" />
-        </button>
+      {variant === 'carousel' ? (
+        <div className="relative group/row">
+          <button
+            type="button"
+            onClick={() => scrollBy(-1)}
+            aria-label={`Scroll ${title} left`}
+            className="hidden sm:flex absolute left-1.5 top-1/2 -translate-y-1/2 z-10 w-10 h-10 rounded-full bg-black/55 hover:bg-black/80 border border-white/20 text-white items-center justify-center transition-colors shadow-lg"
+          >
+            <ChevronLeft className="w-6 h-6" />
+          </button>
 
-        <div
-          ref={trackRef}
-          className="flex items-stretch gap-2.5 sm:gap-4 overflow-x-auto no-scrollbar touch-scroll snap-x snap-mandatory pb-2"
-        >
-          {items.map((item, idx) => (
-            <div
+          <div
+            ref={trackRef}
+            className="flex items-stretch gap-3 sm:gap-4 overflow-x-auto no-scrollbar touch-scroll snap-x snap-mandatory pb-1"
+          >
+            {items.map((item, idx) => (
+              <div
+                key={item.id}
+                className="snap-start shrink-0 w-[42vw] sm:w-[30%] md:w-[23.2%] lg:w-[calc((100%-64px)/5)]"
+              >
+                <PosterCard
+                  item={item}
+                  idx={idx}
+                  eager={isFirstShelf && idx < 5}
+                  isDownloading={downloadingId === item.id}
+                  onSelect={onSelectCard}
+                  onPlayDirect={onPlayDirect}
+                  onDownload={onDownload}
+                  onLoaded={onLoaded}
+                  onBroken={onBroken}
+                />
+              </div>
+            ))}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => scrollBy(1)}
+            aria-label={`Scroll ${title} right`}
+            className="hidden sm:flex absolute right-1.5 top-1/2 -translate-y-1/2 z-10 w-10 h-10 rounded-full bg-black/55 hover:bg-black/80 border border-white/20 text-white items-center justify-center transition-colors shadow-lg"
+          >
+            <ChevronRight className="w-6 h-6" />
+          </button>
+        </div>
+      ) : (
+        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3 sm:gap-4">
+          {items.slice(0, 10).map((item, idx) => (
+            <PosterCard
               key={item.id}
-              className="snap-start shrink-0 w-[44vw] sm:w-[178px] md:w-[190px] lg:w-[198px]"
-            >
-              <PosterCard
-                item={item}
-                idx={idx}
-                eager={isFirstShelf && idx < 6}
-                isDownloading={downloadingId === item.id}
-                onSelect={onSelectCard}
-                onPlayDirect={onPlayDirect}
-                onDownload={onDownload}
-                onLoaded={onLoaded}
-                onBroken={onBroken}
-              />
-            </div>
+              item={item}
+              idx={idx}
+              eager={isFirstShelf && idx < 5}
+              isDownloading={downloadingId === item.id}
+              onSelect={onSelectCard}
+              onPlayDirect={onPlayDirect}
+              onDownload={onDownload}
+              onLoaded={onLoaded}
+              onBroken={onBroken}
+            />
           ))}
         </div>
-
-        <button
-          type="button"
-          onClick={() => scrollBy(1)}
-          aria-label={`Scroll ${title} right`}
-          className="hidden md:flex absolute right-2 top-1/2 -translate-y-1/2 z-10 w-10 h-10 rounded-full bg-black/75 border border-white/20 text-white items-center justify-center opacity-0 group-hover/row:opacity-100 hover:bg-black transition-opacity"
-        >
-          <ChevronRight className="w-5 h-5" />
-        </button>
-      </div>
+      )}
     </div>
   );
 };
@@ -427,6 +460,7 @@ export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
   const [brokenIds, setBrokenIds] = useState<Set<string>>(new Set());
   const [initialLoading, setInitialLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
+  const [pollAttempts, setPollAttempts] = useState(0);
   const [viewAllShelf, setViewAllShelf] = useState<{
     title: string;
     category: MediaCatalogCategory | 'Trending';
@@ -473,7 +507,7 @@ export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
         if (force) setBrokenIds(new Set());
       }
     } catch {
-      // Leave current real posters intact if network blips
+      // keep existing items
     } finally {
       setSyncing(false);
       setInitialLoading(false);
@@ -489,6 +523,16 @@ export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
     }, AUTO_REFRESH_MS);
     return () => window.clearInterval(timer);
   }, [fetchLiveCatalog]);
+
+  // Smart retry polling right after cold start / cache clear so dashboard populates automatically
+  useEffect(() => {
+    if (liveItems.length > 0 || initialLoading || pollAttempts >= 6) return;
+    const t = window.setTimeout(() => {
+      setPollAttempts((n) => n + 1);
+      void fetchLiveCatalog(false);
+    }, 3000);
+    return () => window.clearTimeout(t);
+  }, [liveItems.length, initialLoading, pollAttempts, fetchLiveCatalog]);
 
   const realItems = useMemo(() => {
     const seen = new Set<string>();
@@ -513,9 +557,8 @@ export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
 
   const heroItems = useMemo(() => {
     if (!dashboardMode) return [];
-    return realItems.filter((i) => i.isNew).slice(0, 6).length > 0
-      ? realItems.filter((i) => i.isNew).slice(0, 6)
-      : realItems.slice(0, 6);
+    const fresh = realItems.filter((i) => i.isNew);
+    return (fresh.length > 0 ? fresh : realItems).slice(0, 6);
   }, [dashboardMode, realItems]);
 
   useEffect(() => {
@@ -571,7 +614,7 @@ export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
             if (newDiff !== 0) return newDiff;
             return (b.firstSeenAt || 0) - (a.firstSeenAt || 0);
           })
-          .slice(0, 18);
+          .slice(0, 20);
       } else if (shelf.category === 'Sports') {
         items = serverFiltered.filter((i) => i.category === 'Sports' || i.category === 'Live TV');
       } else {
@@ -604,7 +647,6 @@ export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
         url: targetUrl,
         label: cleanDisplayTitle(item.title),
       });
-      // Programmatically trigger direct download anchor (keeps users inside FanTa cleanly)
       const a = document.createElement('a');
       a.href = targetUrl;
       a.download = '';
@@ -651,64 +693,90 @@ export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
   const activeHeroTitle = activeHero ? cleanDisplayTitle(activeHero.title) : '';
   const activeHeroPoster = activeHero ? getPosterCandidates(activeHero.posterUrl)[0] || '' : '';
 
-  if (!initialLoading && realItems.length === 0) {
+  // Live movie portals for helpful empty fallback (never vanish silently!)
+  const quickMoviePortals = useMemo(
+    () =>
+      sites
+        .filter((s) => s.isActive && (s.category === 'Movies & Series' || s.isPrimary))
+        .slice(0, 4),
+    [sites]
+  );
+
+  // On Home tab only, stay compact when genuinely empty; on FTP Dashboard ALWAYS show sleek state
+  if (!dashboardMode && !initialLoading && realItems.length === 0) {
     return null;
   }
 
   return (
-    <section className="space-y-6">
-      {/* Animated Featured Spotlight Hero Carousel (FTP Dashboard Mode) */}
+    <section
+      className={
+        dashboardMode
+          ? 'relative rounded-3xl overflow-hidden bg-gradient-to-br from-[#302447]/72 via-[#191B30]/90 to-[#111521]/95 border border-white/[0.12] p-3.5 sm:p-5 lg:p-6 space-y-5 shadow-[0_24px_70px_-28px_rgba(0,0,0,0.92)]'
+          : 'space-y-5'
+      }
+    >
+      {/* Subtle Ambient Cinema Radial Glow behind glass shelves (Screenshot 3 feel) */}
+      {dashboardMode && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute -top-24 -left-16 w-80 h-80 rounded-full bg-violet-500/20 blur-3xl"
+        />
+      )}
+      {dashboardMode && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute top-1/3 -right-20 w-80 h-80 rounded-full bg-amber-400/10 blur-3xl"
+        />
+      )}
+
+      {/* Animated Featured Hero Spotlight (Compact & Cinematic) */}
       {dashboardMode && activeHero && (
-        <div className="relative rounded-2xl overflow-hidden border border-white/10 bg-[#0D1119] min-h-[260px] sm:min-h-[320px] flex items-end">
+        <div className="relative z-10 rounded-2xl sm:rounded-3xl overflow-hidden border border-white/15 bg-[#121322] min-h-[240px] sm:min-h-[290px] flex items-end shadow-xl">
           <img
             key={activeHero.id}
             src={activeHeroPoster}
             alt={activeHeroTitle}
             referrerPolicy="no-referrer"
-            className="fanta-hero-kenburns absolute inset-0 w-full h-full object-cover object-center opacity-55"
+            className="fanta-hero-kenburns absolute inset-0 w-full h-full object-cover object-center opacity-50"
           />
-          <div className="absolute inset-0 bg-gradient-to-r from-[#080A0F] via-[#080A0F]/82 to-[#080A0F]/35" />
-          <div className="absolute inset-0 bg-gradient-to-t from-[#080A0F] via-transparent to-[#080A0F]/45" />
+          <div className="absolute inset-0 bg-gradient-to-r from-[#0E0D1B]/95 via-[#131225]/78 to-[#131225]/30" />
+          <div className="absolute inset-0 bg-gradient-to-t from-[#0E0D1B]/95 via-transparent to-transparent" />
 
-          <div className="relative z-10 w-full p-5 sm:p-8 flex flex-col sm:flex-row sm:items-end justify-between gap-5">
-            <div key={activeHero.id} className="fanta-hero-fade flex items-end gap-4 sm:gap-5 max-w-2xl">
+          <div className="relative z-10 w-full p-4 sm:p-7 flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+            <div key={activeHero.id} className="fanta-hero-fade flex items-end gap-4 max-w-2xl">
               <img
                 src={activeHeroPoster}
                 alt={activeHeroTitle}
                 referrerPolicy="no-referrer"
-                className="hidden sm:block w-28 md:w-32 aspect-[2/3] rounded-xl object-cover border border-white/20 shadow-2xl shrink-0"
+                className="hidden sm:block w-24 md:w-28 aspect-[2/3] rounded-xl object-cover border border-white/25 shadow-2xl shrink-0"
               />
-              <div className="space-y-2.5 min-w-0">
-                <div className="flex flex-wrap items-center gap-2 text-xs text-slate-300">
-                  <span className="inline-flex items-center gap-1 font-semibold text-[#F97316]">
+              <div className="space-y-2 min-w-0">
+                <div className="flex flex-wrap items-center gap-2 text-xs text-slate-200/90">
+                  <span className="inline-flex items-center gap-1 font-semibold text-[#FDBA74]">
                     <Sparkles className="w-3.5 h-3.5" />
-                    Featured Release
+                    Trending Now
                   </span>
                   <span aria-hidden="true">·</span>
                   <span>{activeHero.category}</span>
                   {activeHero.year && (
                     <>
                       <span aria-hidden="true">·</span>
-                      <span className="tabular-nums">{activeHero.year}</span>
+                      <span className="text-lime-400 font-semibold tabular-nums">{activeHero.year}</span>
                     </>
                   )}
-                  {activeHero.quality && (
+                  {activeHero.views && (
                     <>
                       <span aria-hidden="true">·</span>
-                      <span className="uppercase">{activeHero.quality}</span>
+                      <span className="tabular-nums">{activeHero.views}</span>
                     </>
                   )}
                 </div>
 
-                <h2 className="font-display text-2xl sm:text-4xl font-semibold text-white leading-tight [text-wrap:balance]">
+                <h2 className="font-display text-2xl sm:text-3xl font-semibold text-white leading-tight [text-wrap:balance]">
                   {activeHeroTitle}
                 </h2>
 
-                <p className="text-xs sm:text-sm text-slate-300 line-clamp-2">
-                  {activeHero.serverName} · Play or download directly inside FanTa with no external site clutter.
-                </p>
-
-                <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                <div className="flex flex-wrap items-center gap-2 pt-1">
                   <button
                     type="button"
                     onClick={() =>
@@ -716,7 +784,7 @@ export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
                         ? onPlayDirect({ ...activeHero, title: activeHeroTitle })
                         : setActiveCard({ ...activeHero, title: activeHeroTitle })
                     }
-                    className="inline-flex items-center gap-2 h-11 px-5 rounded-xl bg-[#F97316] hover:bg-[#EA580C] text-xs sm:text-sm font-semibold text-white shadow-[0_10px_28px_-10px_rgba(249,115,22,0.8)] active:scale-[0.98]"
+                    className="inline-flex items-center gap-2 h-10 px-5 rounded-xl bg-[#F97316] hover:bg-[#EA580C] text-xs font-semibold text-white shadow-lg active:scale-[0.98]"
                   >
                     <Play className="w-4 h-4 fill-current" />
                     Play Now
@@ -725,7 +793,7 @@ export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
                     type="button"
                     disabled={downloadingId === activeHero.id}
                     onClick={() => void handleQuickDownload(activeHero)}
-                    className="inline-flex items-center gap-2 h-11 px-4 rounded-xl bg-white/12 hover:bg-white/20 text-xs sm:text-sm font-medium text-white transition-colors disabled:opacity-60"
+                    className="inline-flex items-center gap-2 h-10 px-4 rounded-xl bg-white/14 hover:bg-white/24 border border-white/15 text-xs font-medium text-white transition-colors disabled:opacity-60"
                   >
                     {downloadingId === activeHero.id ? (
                       <Loader2 className="w-4 h-4 animate-spin" />
@@ -744,7 +812,7 @@ export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
                   type="button"
                   onClick={() => setHeroIndex((i) => (i - 1 + heroItems.length) % heroItems.length)}
                   aria-label="Previous featured movie"
-                  className="w-9 h-9 rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center"
+                  className="w-9 h-9 rounded-full bg-white/12 hover:bg-white/22 text-white flex items-center justify-center"
                 >
                   <ChevronLeft className="w-4 h-4" />
                 </button>
@@ -765,7 +833,7 @@ export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
                   type="button"
                   onClick={() => setHeroIndex((i) => (i + 1) % heroItems.length)}
                   aria-label="Next featured movie"
-                  className="w-9 h-9 rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center"
+                  className="w-9 h-9 rounded-full bg-white/12 hover:bg-white/22 text-white flex items-center justify-center"
                 >
                   <ChevronRight className="w-4 h-4" />
                 </button>
@@ -775,11 +843,11 @@ export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
         </div>
       )}
 
-      {/* Quick Download Ready Notice */}
+      {/* Quick Download Bar */}
       {downloadFeedback && (
-        <div className="fanta-modal-enter flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 rounded-xl bg-[#111826] border border-[#F97316]/35 text-xs text-slate-200">
+        <div className="relative z-10 fanta-modal-enter flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 rounded-xl bg-black/55 border border-[#F97316]/40 text-xs text-slate-200">
           <span className="truncate">
-            Download link ready for <strong className="text-white">{downloadFeedback.label}</strong>
+            Ready to download: <strong className="text-white">{downloadFeedback.label}</strong>
           </span>
           <div className="flex items-center gap-2 shrink-0">
             <a
@@ -803,8 +871,8 @@ export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
         </div>
       )}
 
-      {/* Smart Minimal Category Chips + Source Filter + Search + Refresh */}
-      <div className="space-y-3">
+      {/* Category Filter Chips + Search + Refresh */}
+      <div className="relative z-10 space-y-2.5">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-2.5">
           <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar touch-scroll max-w-full pb-0.5">
             <button
@@ -813,13 +881,13 @@ export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
                 setSelectedCategoryKey('all');
                 setViewAllShelf(null);
               }}
-              className={`px-3.5 py-2 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 min-h-[36px] ${
+              className={`px-3.5 py-2 rounded-xl text-xs font-medium transition-colors whitespace-nowrap shrink-0 min-h-[36px] ${
                 selectedCategoryKey === 'all'
-                  ? 'bg-[#F97316] text-white shadow-[0_6px_18px_-6px_rgba(249,115,22,0.7)]'
-                  : 'bg-[#121721] text-slate-300 hover:text-white hover:bg-[#1B2230]'
+                  ? 'bg-[#F97316] text-white shadow-md'
+                  : 'bg-white/[0.08] text-slate-200 hover:bg-white/[0.14]'
               }`}
             >
-              All ({serverFiltered.length})
+              All{serverFiltered.length > 0 ? ` (${serverFiltered.length})` : ''}
             </button>
             {activeShelves.map((shelf) => (
               <button
@@ -829,10 +897,10 @@ export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
                   setSelectedCategoryKey(shelf.key);
                   setViewAllShelf(null);
                 }}
-                className={`px-3.5 py-2 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 min-h-[36px] ${
+                className={`px-3.5 py-2 rounded-xl text-xs font-medium transition-colors whitespace-nowrap shrink-0 min-h-[36px] ${
                   selectedCategoryKey === shelf.key
-                    ? 'bg-[#F97316] text-white shadow-[0_6px_18px_-6px_rgba(249,115,22,0.7)]'
-                    : 'bg-[#121721] text-slate-300 hover:text-white hover:bg-[#1B2230]'
+                    ? 'bg-[#F97316] text-white shadow-md'
+                    : 'bg-white/[0.08] text-slate-200 hover:bg-white/[0.14]'
                 }`}
               >
                 {shelf.chip}
@@ -843,23 +911,26 @@ export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
           <div className="flex items-center gap-2 shrink-0">
             {realItems.length > 6 && (
               <div className="relative flex-1 sm:w-52">
-                <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="text"
                   value={movieQuery}
                   onChange={(e) => setMovieQuery(e.target.value)}
-                  placeholder="Search movies & series..."
-                  className="w-full h-9 pl-8 pr-3 rounded-lg bg-[#0E1219] border border-white/10 text-xs text-white placeholder:text-slate-500 focus:border-[#F97316]/60 focus:outline-none"
+                  placeholder="Search movies..."
+                  className="w-full h-9 pl-8 pr-3 rounded-xl bg-white/[0.08] border border-white/15 text-xs text-white placeholder:text-slate-400 focus:border-[#F97316] focus:outline-none"
                 />
               </div>
             )}
             <button
               type="button"
-              onClick={() => void fetchLiveCatalog(true)}
+              onClick={() => {
+                setPollAttempts(0);
+                void fetchLiveCatalog(true);
+              }}
               disabled={syncing}
-              title="Refresh movie catalog"
-              aria-label="Refresh movie catalog"
-              className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg text-xs font-medium bg-white/8 hover:bg-white/14 text-slate-100 transition-colors disabled:opacity-60 whitespace-nowrap shrink-0"
+              title="Refresh movie posters"
+              aria-label="Refresh movie posters"
+              className="inline-flex items-center gap-1.5 h-9 px-3 rounded-xl text-xs font-medium bg-white/[0.10] hover:bg-white/[0.18] text-white transition-colors disabled:opacity-60 whitespace-nowrap shrink-0"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
               <span className="hidden sm:inline">{syncing ? 'Syncing...' : 'Refresh'}</span>
@@ -867,7 +938,6 @@ export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
           </div>
         </div>
 
-        {/* Source tabs only when multiple servers contribute live items */}
         {serverTabs.length > 2 && (
           <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar touch-scroll">
             {serverTabs.map((srv) => (
@@ -875,10 +945,10 @@ export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
                 key={srv}
                 type="button"
                 onClick={() => setSelectedServer(srv)}
-                className={`px-2.5 py-1 rounded-md text-[11px] font-medium border transition-colors whitespace-nowrap shrink-0 ${
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-medium border transition-colors whitespace-nowrap shrink-0 ${
                   selectedServer === srv
-                    ? 'border-[#F97316]/60 bg-[#F97316]/15 text-white'
-                    : 'border-white/8 bg-[#0E1219] text-slate-400 hover:text-white'
+                    ? 'border-[#F97316]/70 bg-[#F97316]/20 text-white'
+                    : 'border-white/10 bg-white/[0.05] text-slate-300 hover:text-white'
                 }`}
               >
                 {srv}
@@ -888,24 +958,77 @@ export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
         )}
       </div>
 
-      {/* Loading Skeleton */}
-      {initialLoading && realItems.length === 0 ? (
-        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3 sm:gap-4">
-          {Array.from({ length: 12 }).map((_, idx) => (
-            <div
-              key={idx}
-              className="aspect-[2/3] w-full rounded-xl bg-white/[0.04] border border-white/8 animate-pulse"
-            />
-          ))}
+      {/* Loading Skeleton (5-column Frosted Glass Shelf) */}
+      {(initialLoading || (syncing && pollAttempts < 2)) && realItems.length === 0 ? (
+        <div className="relative z-10 rounded-2xl sm:rounded-3xl bg-white/[0.06] border border-white/[0.12] p-4 sm:p-5 space-y-3">
+          <div className="flex items-center gap-2 text-xs text-slate-300">
+            <Loader2 className="w-3.5 h-3.5 animate-spin text-[#F97316]" />
+            Loading live movie & series posters from your FTP servers...
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3 sm:gap-4">
+            {Array.from({ length: 10 }).map((_, idx) => (
+              <div
+                key={idx}
+                className="aspect-[2/3] w-full rounded-xl bg-white/[0.07] border border-white/10 animate-pulse"
+              />
+            ))}
+          </div>
+        </div>
+      ) : realItems.length === 0 ? (
+        /* Helpful Empty Fallback Card — Never a blank void! */
+        <div className="relative z-10 rounded-2xl sm:rounded-3xl bg-white/[0.06] border border-white/[0.12] p-6 sm:p-8 text-center space-y-4">
+          <div className="max-w-lg mx-auto space-y-1.5">
+            <h3 className="font-display text-lg sm:text-xl font-semibold text-white">
+              Movie Shelves Are Syncing
+            </h3>
+            <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
+              No live posters were pulled from your connected servers yet. Tap Retry Sync below, or launch your live Discovery FTP movie library directly.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-2.5">
+            <button
+              type="button"
+              disabled={syncing}
+              onClick={() => {
+                setPollAttempts(0);
+                void fetchLiveCatalog(true);
+              }}
+              className="inline-flex items-center gap-2 h-10 px-5 rounded-xl bg-[#F97316] hover:bg-[#EA580C] text-xs font-semibold text-white transition-colors disabled:opacity-60"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
+              {syncing ? 'Syncing...' : 'Retry Sync'}
+            </button>
+            <a
+              href="https://movies.discoveryftp.net/m"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-2 h-10 px-4 rounded-xl bg-white/12 hover:bg-white/20 border border-white/15 text-xs font-medium text-white transition-colors"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              Open Discovery FTP Movies
+            </a>
+            {quickMoviePortals.map((p) =>
+              isSafeHttpUrl(p.url) && p.id !== 'site-discovery' ? (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => onOpenPortalModal(p, p.url)}
+                  className="inline-flex items-center gap-1.5 h-10 px-3.5 rounded-xl bg-white/8 hover:bg-white/14 text-xs font-medium text-slate-200 transition-colors"
+                >
+                  {p.name}
+                </button>
+              ) : null
+            )}
+          </div>
         </div>
       ) : viewAllShelf ? (
-        <div className="space-y-5">
-          <div className="flex items-center justify-between gap-3 border-b border-white/10 pb-3">
+        <div className="relative z-10 rounded-2xl sm:rounded-3xl bg-white/[0.065] border border-white/[0.12] p-4 sm:p-5 space-y-5">
+          <div className="flex items-center justify-between gap-3 border-b border-white/12 pb-3">
             <div className="flex items-center gap-2 min-w-0">
               <button
                 type="button"
                 onClick={() => setViewAllShelf(null)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/8 hover:bg-white/14 text-xs font-medium text-white shrink-0"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/18 text-xs font-medium text-white shrink-0"
               >
                 <ArrowLeft className="w-3.5 h-3.5" />
                 Back
@@ -919,21 +1042,21 @@ export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
                   setSelectedServer('All');
                   window.scrollTo({ top: 0, behavior: 'smooth' });
                 }}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#F97316]/18 hover:bg-[#F97316]/28 text-xs font-medium text-[#FDBA74] shrink-0"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#F97316]/25 hover:bg-[#F97316]/35 text-xs font-medium text-[#FDBA74] shrink-0"
               >
                 <Home className="w-3.5 h-3.5" />
                 <span className="hidden sm:inline">Top</span>
               </button>
-              <h3 className="font-display text-base sm:text-2xl font-semibold text-white truncate pl-1">
+              <h3 className="font-display text-base sm:text-xl font-semibold text-white truncate pl-1">
                 {viewAllShelf.title}
               </h3>
             </div>
-            <span className="text-xs text-slate-400 tabular-nums shrink-0">
+            <span className="text-xs text-slate-300 tabular-nums shrink-0">
               {viewAllItems.length} titles
             </span>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3 sm:gap-4">
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3 sm:gap-4">
             {viewAllItems.map((item, idx) => (
               <PosterCard
                 key={item.id}
@@ -950,22 +1073,22 @@ export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
           </div>
         </div>
       ) : selectedCategoryKey !== 'all' && visibleShelves.length === 1 ? (
-        <div className="space-y-4">
+        <div className="relative z-10 rounded-2xl sm:rounded-3xl bg-white/[0.065] border border-white/[0.12] p-4 sm:p-5 space-y-4">
           <div className="flex items-center justify-between gap-2">
-            <h3 className="font-display text-xl font-semibold text-white">
+            <h3 className="font-display text-lg sm:text-xl font-semibold text-white">
               {visibleShelves[0].title}
             </h3>
-            <span className="text-xs text-slate-400 tabular-nums">
+            <span className="text-xs text-slate-300 tabular-nums">
               {visibleShelves[0].items.length} titles
             </span>
           </div>
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3 sm:gap-4">
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3 sm:gap-4">
             {visibleShelves[0].items.map((item, idx) => (
               <PosterCard
                 key={item.id}
                 item={item}
                 idx={idx}
-                eager={idx < 8}
+                eager={idx < 10}
                 isDownloading={downloadingId === item.id}
                 onSelect={setActiveCard}
                 onPlayDirect={onPlayDirect}
@@ -977,12 +1100,13 @@ export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
           </div>
         </div>
       ) : (
-        <div className="space-y-8">
+        <div className="relative z-10 space-y-5">
           {visibleShelves.map((shelf, shelfIdx) => (
-            <PosterShelfRow
+            <GlassShelf
               key={shelf.key}
               title={shelf.title}
               items={shelf.items}
+              variant={shelfIdx === 0 ? 'carousel' : 'grid'}
               isTrending={shelf.category === 'Trending'}
               isFirstShelf={shelfIdx === 0}
               downloadingId={downloadingId}
@@ -999,14 +1123,14 @@ export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
         </div>
       )}
 
-      {/* In-App Content Details Bottom-Sheet / Modal */}
+      {/* Content Details Bottom-Sheet / Modal */}
       {activeCard && (
         <div
           className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/84 p-0 sm:p-4"
           onClick={() => setActiveCard(null)}
         >
           <div
-            className="fanta-modal-enter w-full max-w-lg max-h-[88dvh] overflow-y-auto overscroll-contain rounded-t-2xl sm:rounded-2xl bg-[#11151D] border border-white/12 shadow-2xl pb-safe"
+            className="fanta-modal-enter w-full max-w-lg max-h-[88dvh] overflow-y-auto overscroll-contain rounded-t-2xl sm:rounded-2xl bg-[#141724] border border-white/15 shadow-2xl pb-safe"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="sm:hidden flex justify-center pt-2 pb-1 bg-[#0B0E14]" aria-hidden="true">
@@ -1029,7 +1153,7 @@ export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
                   className="w-full h-full object-cover"
                 />
               )}
-              <div className="absolute inset-0 bg-gradient-to-t from-[#11151D] via-black/40 to-transparent" />
+              <div className="absolute inset-0 bg-gradient-to-t from-[#141724] via-black/40 to-transparent" />
               <button
                 type="button"
                 onClick={() => setActiveCard(null)}
@@ -1039,10 +1163,7 @@ export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
                 <X className="w-4 h-4" />
               </button>
               <div className="absolute bottom-3 left-5 right-5 space-y-1">
-                <p
-                  className="text-xs font-semibold"
-                  style={{ color: 'var(--fanta-accent, #F97316)' }}
-                >
+                <p className="text-xs font-semibold text-[#FDBA74]">
                   {activeCard.serverName} · {activeCard.category}
                   {activeCard.year ? ` · ${activeCard.year}` : ''}
                 </p>
@@ -1056,7 +1177,7 @@ export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
               <p className="text-sm text-slate-300 leading-relaxed">{activeCard.subtitle}</p>
 
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-400 tabular-nums">
-                {activeCard.quality && <span>{activeCard.quality}</span>}
+                {activeCard.quality && <span>{activeCard.quality.replace(/\|/g, ' · ')}</span>}
                 {activeCard.views && <span>· {activeCard.views}</span>}
                 {activeCard.language && <span>· {activeCard.language}</span>}
                 {activeReach?.latencyMs && (
@@ -1078,8 +1199,7 @@ export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
                       onOpenPortalModal(targetSite, selected.url);
                     }
                   }}
-                  className="inline-flex items-center gap-2 h-11 px-5 rounded-xl text-xs font-semibold text-white transition-opacity hover:opacity-90 active:scale-[0.98]"
-                  style={{ backgroundColor: 'var(--fanta-accent, #F97316)' }}
+                  className="inline-flex items-center gap-2 h-11 px-5 rounded-xl bg-[#F97316] hover:bg-[#EA580C] text-xs font-semibold text-white active:scale-[0.98]"
                 >
                   <Play className="w-4 h-4 fill-current" />
                   Play Now
@@ -1134,7 +1254,7 @@ export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
                     href={activeCard.url}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1.5 h-11 px-3 rounded-xl bg-white/5 hover:bg-white/12 text-xs font-medium text-slate-400 hover:text-white transition-colors"
+                    className="inline-flex items-center gap-1.5 h-11 px-3 rounded-xl bg-white/5 hover:bg-white/12 text-xs font-medium text-slate-300 hover:text-white transition-colors"
                   >
                     <ExternalLink className="w-3.5 h-3.5" />
                     Browser
@@ -1143,35 +1263,20 @@ export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
               </div>
 
               {activeMirrors.length > 1 && (
-                <div className="pt-3 border-t border-white/8 space-y-2">
+                <div className="pt-3 border-t border-white/10 space-y-2">
                   <p className="text-xs text-slate-400">Portal Mirrors</p>
                   <div className="flex flex-wrap gap-2">
-                    {activeMirrors.map((m, idx) =>
-                      activeSiteObj ? (
-                        <button
-                          key={m}
-                          type="button"
-                          onClick={() => {
-                            const targetSite = activeSiteObj;
-                            setActiveCard(null);
-                            onOpenPortalModal(targetSite, m);
-                          }}
-                          className="px-3 py-1.5 rounded-lg bg-white/6 hover:bg-white/12 text-[11px] font-mono text-slate-300 transition-colors"
-                        >
-                          {idx === 0 ? 'Main' : `Mirror ${idx + 1}`} · {getHostnameLabel(m)}
-                        </button>
-                      ) : (
-                        <a
-                          key={m}
-                          href={m}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="px-3 py-1.5 rounded-lg bg-white/6 hover:bg-white/12 text-[11px] font-mono text-slate-300 transition-colors"
-                        >
-                          {idx === 0 ? 'Main' : `Mirror ${idx + 1}`} · {getHostnameLabel(m)}
-                        </a>
-                      )
-                    )}
+                    {activeMirrors.map((m, idx) => (
+                      <a
+                        key={m}
+                        href={m}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="px-3 py-1.5 rounded-lg bg-white/8 hover:bg-white/14 text-[11px] font-mono text-slate-200 transition-colors"
+                      >
+                        {idx === 0 ? 'Main' : `Mirror ${idx + 1}`} · {getHostnameLabel(m)}
+                      </a>
+                    ))}
                   </div>
                 </div>
               )}

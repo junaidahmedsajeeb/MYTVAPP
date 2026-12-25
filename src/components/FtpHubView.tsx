@@ -344,14 +344,26 @@ export const FtpHubView: React.FC<FtpHubViewProps> = ({
                   </button>
 
                   <div className="pt-2.5 border-t border-white/6 flex items-center justify-between gap-2">
-                    <button
-                      type="button"
-                      onClick={() => onOpenInside(site)}
-                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#F97316] hover:text-[#FDBA74] transition-colors"
-                    >
-                      <Play className="w-3.5 h-3.5 fill-current" />
-                      Browse Portal
-                    </button>
+                    {!site.supportsEmbed && safeUrl ? (
+                      <a
+                        href={safeUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#F97316] hover:text-[#FDBA74] transition-colors"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        Open Direct
+                      </a>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => onOpenInside(site)}
+                        className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#F97316] hover:text-[#FDBA74] transition-colors"
+                      >
+                        <Play className="w-3.5 h-3.5 fill-current" />
+                        Browse Portal
+                      </button>
+                    )}
                     {safeUrl && (
                       <a
                         href={safeUrl}
