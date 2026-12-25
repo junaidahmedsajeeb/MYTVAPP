@@ -113,28 +113,81 @@ const SPOTLIGHT_CARDS: {
 const ChannelThumb: React.FC<{
   channel: TVChannel;
   hasSnapshot: boolean;
+  hasCachedLogo: boolean;
+  preferLogo?: boolean;
   sizeClass: string;
   textClass: string;
-}> = ({ channel, hasSnapshot, sizeClass, textClass }) => {
-  const [failed, setFailed] = useState(false);
+}> = ({ channel, hasSnapshot, hasCachedLogo, preferLogo = false, sizeClass, textClass }) => {
+  const [snapFailed, setSnapFailed] = useState(false);
+  const [logoStage, setLogoStage] = useState<0 | 1 | 2>(0);
+
+  const cachedLogoSrc = hasCachedLogo ? `/api/tv/logo/${encodeURIComponent(channel.id)}` : '';
+  const remoteLogoSrc =
+    channel.logoUrl && /^https?:\/\//i.test(channel.logoUrl) ? channel.logoUrl : '';
+  const activeLogoSrc =
+    logoStage === 0 ? cachedLogoSrc || remoteLogoSrc : logoStage === 1 ? remoteLogoSrc : '';
 
   useEffect(() => {
-    setFailed(false);
-  }, [channel.id, hasSnapshot]);
+    setSnapFailed(false);
+    setLogoStage(0);
+  }, [channel.id, hasSnapshot, hasCachedLogo, channel.logoUrl]);
+
+  const handleLogoError = () => {
+    if (logoStage === 0 && cachedLogoSrc && remoteLogoSrc && cachedLogoSrc !== remoteLogoSrc) {
+      setLogoStage(1);
+    } else {
+      setLogoStage(2);
+    }
+  };
+
+  const showLogoMain = Boolean(activeLogoSrc && logoStage < 2) && (preferLogo || !hasSnapshot || snapFailed);
+  const showSnapMain = hasSnapshot && !snapFailed && !showLogoMain;
+  const showCornerLogo = showSnapMain && Boolean(activeLogoSrc && logoStage < 2);
 
   return (
     <div
       className={`relative rounded-lg overflow-hidden flex items-center justify-center font-display font-bold text-white shrink-0 border border-white/10 ${sizeClass} ${textClass}`}
-      style={{ backgroundColor: `${channel.accentHex || '#F97316'}36` }}
+      style={{
+        backgroundColor: showLogoMain ? '#0B0F17' : `${channel.accentHex || '#F97316'}36`,
+      }}
     >
-      {hasSnapshot && !failed ? (
-        <img
-          src={`/api/tv/snapshot/${encodeURIComponent(channel.id)}`}
-          alt={channel.name}
-          loading="lazy"
-          onError={() => setFailed(true)}
-          className="w-full h-full object-cover"
-        />
+      {showLogoMain ? (
+        <>
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_center,rgba(255,255,255,0.16),transparent_72%)]"
+          />
+          <img
+            src={activeLogoSrc}
+            alt={channel.name}
+            loading="lazy"
+            referrerPolicy="no-referrer"
+            onError={handleLogoError}
+            className="relative w-full h-full object-contain p-1"
+          />
+        </>
+      ) : showSnapMain ? (
+        <>
+          <img
+            src={`/api/tv/snapshot/${encodeURIComponent(channel.id)}`}
+            alt={channel.name}
+            loading="lazy"
+            onError={() => setSnapFailed(true)}
+            className="w-full h-full object-cover"
+          />
+          {showCornerLogo && (
+            <span className="absolute bottom-1 left-1 w-5 h-5 rounded-md bg-[#0B0F17]/90 border border-white/15 p-0.5 flex items-center justify-center overflow-hidden shadow">
+              <img
+                src={activeLogoSrc}
+                alt=""
+                loading="lazy"
+                referrerPolicy="no-referrer"
+                onError={handleLogoError}
+                className="w-full h-full object-contain"
+              />
+            </span>
+          )}
+        </>
       ) : (
         channel.logoText || channel.name.slice(0, 2).toUpperCase()
       )}
@@ -198,6 +251,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [showOffline, setShowOffline] = useState(false);
   const [snapshotIds, setSnapshotIds] = useState<Set<string>>(new Set());
+  const [logoIds, setLogoIds] = useState<Set<string>>(new Set());
   const channelGridRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
@@ -214,10 +268,26 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
         // ignore
       }
     };
+    const loadLogos = async () => {
+      try {
+        const res = await fetch('/api/tv/logos', { cache: 'no-store' });
+        if (!res.ok) return;
+        const data = (await res.json()) as { ids?: string[] };
+        if (active && Array.isArray(data.ids)) {
+          setLogoIds(new Set(data.ids));
+        }
+      } catch {
+        // ignore
+      }
+    };
     void loadSnapshots();
+    void loadLogos();
     const timer = window.setInterval(() => {
-      if (document.visibilityState === 'visible') void loadSnapshots();
-    }, 20_000);
+      if (document.visibilityState === 'visible') {
+        void loadSnapshots();
+        void loadLogos();
+      }
+    }, 25_000);
     return () => {
       active = false;
       window.clearInterval(timer);
@@ -369,12 +439,19 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
     [uniqueActiveChannels, reachability, shouldAutoHideOffline, selectedCategory, featuredGroups.idSet]
   );
 
-  const renderThumbnail = (ch: TVChannel, sizeClass: string, textClass: string) => {
+  const renderThumbnail = (
+    ch: TVChannel,
+    sizeClass: string,
+    textClass: string,
+    preferLogo = false
+  ) => {
     const slug = ch.id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 80);
     return (
       <ChannelThumb
         channel={ch}
         hasSnapshot={snapshotIds.has(slug)}
+        hasCachedLogo={logoIds.has(slug)}
+        preferLogo={preferLogo}
         sizeClass={sizeClass}
         textClass={textClass}
       />
@@ -524,7 +601,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
                       }`}
                     >
                       <div className="relative w-full aspect-[16/11] rounded-xl overflow-hidden">
-                        {renderThumbnail(ch, 'w-full h-full !rounded-xl', 'text-[11px]')}
+                        {renderThumbnail(ch, 'w-full h-full !rounded-xl', 'text-[11px]', true)}
                         <span
                           aria-hidden="true"
                           className={`absolute top-1 right-1 w-2 h-2 rounded-full ring-2 ring-[#0D1117] ${dotColor}`}
@@ -589,7 +666,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
                               }`}
                             >
                               <div className="relative w-full aspect-[16/11] rounded-xl overflow-hidden">
-                                {renderThumbnail(ch, 'w-full h-full !rounded-xl', 'text-[11px]')}
+                                {renderThumbnail(ch, 'w-full h-full !rounded-xl', 'text-[11px]', true)}
                                 <span
                                   aria-hidden="true"
                                   className={`absolute top-1 right-1 w-2 h-2 rounded-full ring-2 ring-[#0D1117] ${dotColor}`}
@@ -666,7 +743,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
                                   }`}
                                 >
                                   <div className="relative w-full aspect-[16/11] rounded-lg overflow-hidden">
-                                    {renderThumbnail(ch, 'w-full h-full !rounded-lg', 'text-[10px]')}
+                                    {renderThumbnail(ch, 'w-full h-full !rounded-lg', 'text-[10px]', true)}
                                     <span
                                       aria-hidden="true"
                                       className={`absolute top-1 right-1 w-1.5 h-1.5 rounded-full ring-1 ring-[#0D1117] ${dotColor}`}

@@ -137,6 +137,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [chFilter, setChFilter] = useState<'all' | 'featured' | 'primary' | 'hidden'>('all');
   const [chSearch, setChSearch] = useState('');
   const [siteSearch, setSiteSearch] = useState('');
+  const [syncingLogos, setSyncingLogos] = useState(false);
   const [dragChId, setDragChId] = useState<string | null>(null);
   const [dragOverChId, setDragOverChId] = useState<string | null>(null);
   const [dragSiteId, setDragSiteId] = useState<string | null>(null);
@@ -486,6 +487,36 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       flashNotice('ok', 'Channel priority saved.');
     } catch {
       flashNotice('err', 'Network error reordering channels.');
+    }
+  };
+
+  const handleSyncLogos = async () => {
+    setSyncingLogos(true);
+    try {
+      const res = await fetch('/api/admin/logos/sync', {
+        method: 'POST',
+        headers: authHeaders(),
+        body: JSON.stringify({ force: false }),
+      });
+      const data = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        channelsCached?: number;
+        channelsMatched?: number;
+        sitesCached?: number;
+      } | null;
+      if (!res.ok || !data?.ok) {
+        flashNotice('err', 'Logo sync failed.');
+        return;
+      }
+      await onDataRefresh();
+      flashNotice(
+        'ok',
+        `Logos synced: ${data.channelsCached ?? 0}/${data.channelsMatched ?? 0} TVs, ${data.sitesCached ?? 0} sites cached.`
+      );
+    } catch {
+      flashNotice('err', 'Network error syncing logos.');
+    } finally {
+      setSyncingLogos(false);
     }
   };
 
@@ -867,15 +898,26 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 </button>
               ))}
             </div>
-            <div className="relative sm:w-60">
-              <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="text"
-                value={chSearch}
-                onChange={(e) => setChSearch(e.target.value)}
-                placeholder="Filter channels..."
-                className="w-full pl-8 pr-3 py-1.5 rounded-lg bg-[#090B0E] border border-white/12 text-xs text-white placeholder:text-slate-500 focus:border-[#F97316] focus:outline-none"
-              />
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void handleSyncLogos()}
+                disabled={syncingLogos}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#141922] hover:bg-[#1C2332] border border-white/10 text-xs font-medium text-[#FDBA74] whitespace-nowrap shrink-0 disabled:opacity-60 transition-colors"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${syncingLogos ? 'animate-spin' : ''}`} />
+                {syncingLogos ? 'Syncing...' : 'Sync Logos'}
+              </button>
+              <div className="relative flex-1 sm:w-56">
+                <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={chSearch}
+                  onChange={(e) => setChSearch(e.target.value)}
+                  placeholder="Filter channels..."
+                  className="w-full pl-8 pr-3 py-1.5 rounded-lg bg-[#090B0E] border border-white/12 text-xs text-white placeholder:text-slate-500 focus:border-[#F97316] focus:outline-none"
+                />
+              </div>
             </div>
           </div>
 

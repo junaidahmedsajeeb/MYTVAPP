@@ -1739,6 +1739,351 @@ async function startServer() {
     }
   });
 
+  // Persistent Official TV Logo & Site Icon local disk cache (fast LAN serving, zero broken CDN links)
+  const TV_LOGO_DIR = path.resolve(DATA_DIR, 'tv-logos');
+  const SITE_ICON_DIR = path.resolve(DATA_DIR, 'site-icons');
+  let logoSyncRunning = false;
+
+  const ensureLogoDirs = () => {
+    if (!fs.existsSync(TV_LOGO_DIR)) fs.mkdirSync(TV_LOGO_DIR, { recursive: true });
+    if (!fs.existsSync(SITE_ICON_DIR)) fs.mkdirSync(SITE_ICON_DIR, { recursive: true });
+  };
+
+  const LOGO_EXT_MIME: Record<string, string> = {
+    '.png': 'image/png',
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+    '.webp': 'image/webp',
+    '.svg': 'image/svg+xml',
+    '.ico': 'image/x-icon',
+  };
+
+  const findCachedAsset = (dir: string, slug: string): { filePath: string; mime: string } | null => {
+    for (const [ext, mime] of Object.entries(LOGO_EXT_MIME)) {
+      const candidate = path.resolve(dir, `${slug}${ext}`);
+      if (candidate.startsWith(dir + path.sep) && fs.existsSync(candidate)) {
+        return { filePath: candidate, mime };
+      }
+    }
+    return null;
+  };
+
+  const extFromContentType = (ct: string, urlStr: string): string | null => {
+    const clean = ct.toLowerCase().split(';')[0].trim();
+    if (clean === 'image/png') return '.png';
+    if (clean === 'image/webp') return '.webp';
+    if (clean === 'image/jpeg' || clean === 'image/jpg') return '.jpg';
+    if (clean === 'image/svg+xml') return '.svg';
+    if (clean === 'image/x-icon' || clean === 'image/vnd.microsoft.icon') return '.ico';
+    const pathLower = urlStr.toLowerCase().split('?')[0];
+    if (pathLower.endsWith('.png')) return '.png';
+    if (pathLower.endsWith('.webp')) return '.webp';
+    if (pathLower.endsWith('.jpg') || pathLower.endsWith('.jpeg')) return '.jpg';
+    if (pathLower.endsWith('.svg')) return '.svg';
+    if (pathLower.endsWith('.ico')) return '.ico';
+    return null;
+  };
+
+  const CHANNEL_LOGO_ID_ALIASES: Record<string, string> = {
+    somoytv: 'SomoyNewsTV.bd',
+    andpicture: 'Andpictures.in',
+    colorsbangla: 'ColorsBangla.in',
+    colorsbanglahd: 'ColorsBangla.in',
+    discoverybangla: 'Discovery.de',
+    iqraatv: 'IqraaArabic.sa',
+    holyquranlive: 'AlMajdHolyQuran.sa',
+    makkahlive: 'MakkahLive.bd',
+    tsportshd: 'TSports.bd',
+    gazitvhd: 'GTV.bd',
+    btv: 'BTV.bd',
+  };
+
+  const downloadImageToCache = async (
+    rawUrl: string,
+    targetDir: string,
+    slug: string,
+    allowLocalLan = false
+  ): Promise<boolean> => {
+    if (!isSafeHttpUrl(rawUrl)) return false;
+    let parsed: URL;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      return false;
+    }
+    if (!allowLocalLan && isPrivateOrLocalHostname(parsed.hostname)) return false;
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+    try {
+      const resp = await fetch(parsed.toString(), {
+        redirect: 'follow',
+        signal: controller.signal,
+        headers: {
+          'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+          Accept: 'image/avif,image/webp,image/png,image/jpeg,image/svg+xml,image/*;q=0.8,*/*;q=0.2',
+        },
+      });
+      if (!resp.ok) return false;
+      const ct = (resp.headers.get('content-type') || '').toLowerCase();
+      if (!ct.startsWith('image/')) return false;
+      const ext = extFromContentType(ct, resp.url || rawUrl);
+      if (!ext) return false;
+      const arr = await resp.arrayBuffer();
+      if (arr.byteLength < 120 || arr.byteLength > 1.5 * 1024 * 1024) return false;
+      const outPath = path.resolve(targetDir, `${slug}${ext}`);
+      if (!outPath.startsWith(targetDir + path.sep)) return false;
+      // Remove any stale extension for same slug
+      for (const oldExt of Object.keys(LOGO_EXT_MIME)) {
+        const oldPath = path.resolve(targetDir, `${slug}${oldExt}`);
+        if (oldPath !== outPath && oldPath.startsWith(targetDir + path.sep) && fs.existsSync(oldPath)) {
+          fs.unlinkSync(oldPath);
+        }
+      }
+      fs.writeFileSync(outPath, Buffer.from(arr));
+      return true;
+    } catch {
+      return false;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  async function syncAllLogosAndIcons(forceRefresh = false): Promise<{
+    channelsMatched: number;
+    channelsCached: number;
+    sitesCached: number;
+  }> {
+    if (logoSyncRunning) {
+      return { channelsMatched: 0, channelsCached: 0, sitesCached: 0 };
+    }
+    logoSyncRunning = true;
+    ensureLogoDirs();
+    let channelsMatched = 0;
+    let channelsCached = 0;
+    let sitesCached = 0;
+    let dbDirty = false;
+
+    try {
+      // Load iptv-org logo index only if at least one channel lacks logoUrl or forceRefresh is true
+      const needsIndex =
+        forceRefresh || db.channels.some((c) => !c.logoUrl || !findCachedAsset(TV_LOGO_DIR, safeChannelIdSlug(c.id)));
+      const logoById = new Map<string, string>();
+      const exactMap = new Map<string, string>();
+      const looseMap = new Map<string, string>();
+      const normFull = (s: string) => (s || '').toLowerCase().replace(/[^a-z0-9]+/g, '').trim();
+      const normLoose = (s: string) =>
+        (s || '')
+          .toLowerCase()
+          .replace(/\b(hd|fhd|sd|4k|uhd|tv|live|public|bangla|bd|in|uk)\b/g, '')
+          .replace(/[^a-z0-9]+/g, '')
+          .trim();
+
+      if (needsIndex) {
+        try {
+          const [chResp, logoResp] = await Promise.all([
+            fetch('https://iptv-org.github.io/api/channels.json'),
+            fetch('https://iptv-org.github.io/api/logos.json'),
+          ]);
+          if (chResp.ok && logoResp.ok) {
+            const apiChannels = (await chResp.json()) as { id: string; name: string; alt_names?: string[] }[];
+            const apiLogos = (await logoResp.json()) as { channel: string; url: string; format?: string }[];
+            const bestLogo = new Map<string, { url: string; good: boolean }>();
+            for (const l of apiLogos) {
+              if (!l.channel || !l.url || !isSafeHttpUrl(l.url)) continue;
+              const fmt = (l.format || '').toUpperCase();
+              const good =
+                fmt === 'PNG' || fmt === 'WEBP' || fmt === 'JPEG' || fmt === 'JPG' || /\.(png|webp|jpg|jpeg)(\?|$)/i.test(l.url);
+              const prev = bestLogo.get(l.channel);
+              if (!prev || (good && !prev.good)) {
+                bestLogo.set(l.channel, { url: l.url, good });
+              }
+            }
+            for (const [id, entry] of bestLogo.entries()) {
+              logoById.set(id, entry.url);
+            }
+            for (const c of apiChannels) {
+              const url = logoById.get(c.id);
+              if (!url) continue;
+              for (const n of [c.name, ...(c.alt_names || [])]) {
+                const k1 = normFull(n);
+                if (k1 && !exactMap.has(k1)) exactMap.set(k1, url);
+                const k2 = normLoose(n);
+                if (k2 && !looseMap.has(k2)) looseMap.set(k2, url);
+              }
+            }
+          }
+        } catch {
+          // Offline or rate-limited — continue using existing logoUrl fields
+        }
+      }
+
+      // Match & cache channel logos (concurrency 6)
+      const queue = [...db.channels];
+      const workers = Array.from({ length: 6 }, async () => {
+        while (queue.length > 0) {
+          const ch = queue.shift();
+          if (!ch) break;
+          const slug = safeChannelIdSlug(ch.id);
+          if (!slug) continue;
+
+          const baseName = ch.name.replace(/\(.*?\)/g, '').trim();
+          const k1 = normFull(baseName);
+          const k2 = normLoose(baseName);
+          const aliasId = CHANNEL_LOGO_ID_ALIASES[k1] || CHANNEL_LOGO_ID_ALIASES[k2];
+          let resolvedUrl = ch.logoUrl && isSafeHttpUrl(ch.logoUrl) ? ch.logoUrl : '';
+          if (!resolvedUrl || forceRefresh) {
+            const apiHit = (aliasId && logoById.get(aliasId)) || exactMap.get(k1) || looseMap.get(k2);
+            if (apiHit) {
+              resolvedUrl = apiHit;
+              if (ch.logoUrl !== apiHit) {
+                ch.logoUrl = apiHit;
+                dbDirty = true;
+              }
+            }
+          }
+          if (resolvedUrl) {
+            channelsMatched++;
+            if (forceRefresh || !findCachedAsset(TV_LOGO_DIR, slug)) {
+              const saved = await downloadImageToCache(resolvedUrl, TV_LOGO_DIR, slug, false);
+              if (saved) channelsCached++;
+            } else {
+              channelsCached++;
+            }
+          }
+        }
+      });
+      await Promise.all(workers);
+
+      // Cache site favicons / icons for active sites
+      for (const site of db.sites) {
+        const slug = safeChannelIdSlug(site.id);
+        if (!slug) continue;
+        if (!forceRefresh && findCachedAsset(SITE_ICON_DIR, slug)) {
+          sitesCached++;
+          continue;
+        }
+        const candidates: string[] = [];
+        if (site.logoUrl && isSafeHttpUrl(site.logoUrl)) candidates.push(site.logoUrl);
+        try {
+          const origin = new URL(site.url).origin;
+          if (/^https?:\/\//i.test(origin) && !/\.m3u8?(\?|$)/i.test(site.url)) {
+            candidates.push(`${origin}/apple-touch-icon.png`, `${origin}/favicon.png`, `${origin}/favicon.ico`);
+          }
+        } catch {
+          // Skip invalid URLs
+        }
+        for (const cand of candidates) {
+          const saved = await downloadImageToCache(cand, SITE_ICON_DIR, slug, false);
+          if (saved) {
+            if (!site.logoUrl) {
+              site.logoUrl = cand;
+              dbDirty = true;
+            }
+            sitesCached++;
+            break;
+          }
+        }
+      }
+
+      if (dbDirty) {
+        saveDatabase(db);
+      }
+      return { channelsMatched, channelsCached, sitesCached };
+    } finally {
+      logoSyncRunning = false;
+    }
+  }
+
+  app.get('/api/tv/logos', (_req, res) => {
+    try {
+      ensureLogoDirs();
+      const ids = Array.from(
+        new Set(
+          fs
+            .readdirSync(TV_LOGO_DIR)
+            .map((f) => {
+              const dot = f.lastIndexOf('.');
+              return dot > 0 && LOGO_EXT_MIME[f.slice(dot).toLowerCase()] ? f.slice(0, dot) : '';
+            })
+            .filter(Boolean)
+        )
+      );
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ ids });
+    } catch {
+      res.json({ ids: [] });
+    }
+  });
+
+  app.get('/api/tv/logo/:channelId', (req, res) => {
+    const slug = safeChannelIdSlug(String(req.params.channelId || ''));
+    if (!slug) {
+      res.status(400).end();
+      return;
+    }
+    ensureLogoDirs();
+    const asset = findCachedAsset(TV_LOGO_DIR, slug);
+    if (!asset) {
+      res.status(404).end();
+      return;
+    }
+    res.setHeader('Content-Type', asset.mime);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'public, max-age=604800');
+    res.sendFile(asset.filePath);
+  });
+
+  app.get('/api/site/icons', (_req, res) => {
+    try {
+      ensureLogoDirs();
+      const ids = Array.from(
+        new Set(
+          fs
+            .readdirSync(SITE_ICON_DIR)
+            .map((f) => {
+              const dot = f.lastIndexOf('.');
+              return dot > 0 && LOGO_EXT_MIME[f.slice(dot).toLowerCase()] ? f.slice(0, dot) : '';
+            })
+            .filter(Boolean)
+        )
+      );
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ ids });
+    } catch {
+      res.json({ ids: [] });
+    }
+  });
+
+  app.get('/api/site/icon/:siteId', (req, res) => {
+    const slug = safeChannelIdSlug(String(req.params.siteId || ''));
+    if (!slug) {
+      res.status(400).end();
+      return;
+    }
+    ensureLogoDirs();
+    const asset = findCachedAsset(SITE_ICON_DIR, slug);
+    if (!asset) {
+      res.status(404).end();
+      return;
+    }
+    res.setHeader('Content-Type', asset.mime);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'public, max-age=604800');
+    res.sendFile(asset.filePath);
+  });
+
+  app.post('/api/admin/logos/sync', requireAdmin, async (req, res) => {
+    try {
+      const force = Boolean(req.body?.force);
+      const result = await syncAllLogosAndIcons(force);
+      res.json({ ok: true, ...result });
+    } catch {
+      res.status(500).json({ ok: false, error: 'Logo sync failed.' });
+    }
+  });
+
   // Dedicated section-aware parser for Showtime BD (real 2026 Hollywood/Bollywood/South/Bangla/Trending posters)
   const parseShowTimeSections = (html: string, baseUrl: string, site: BdixSite): LiveCatalogRecord[] => {
     const out: LiveCatalogRecord[] = [];
@@ -2390,6 +2735,7 @@ async function startServer() {
       isFeatured: Boolean(body.isFeatured),
       isActive: body.isActive !== false,
       logoText: (sanitizeText(body.logoText, 4) || name.slice(0, 3)).toUpperCase(),
+      logoUrl: body.logoUrl && isSafeHttpUrl(sanitizeText(body.logoUrl, 500)) ? sanitizeText(body.logoUrl, 500) : undefined,
       accentHex: /^#[0-9a-fA-F]{6}$/.test(body.accentHex || '') ? body.accentHex : '#F97316',
       downloadable: Boolean(body.downloadable),
       description: sanitizeText(body.description, 240),
@@ -2435,6 +2781,12 @@ async function startServer() {
       isFeatured: body.isFeatured !== undefined ? Boolean(body.isFeatured) : existing.isFeatured,
       isActive: body.isActive !== undefined ? Boolean(body.isActive) : existing.isActive,
       logoText: body.logoText !== undefined ? sanitizeText(body.logoText, 4).toUpperCase() : existing.logoText,
+      logoUrl:
+        body.logoUrl !== undefined
+          ? isSafeHttpUrl(sanitizeText(body.logoUrl, 500))
+            ? sanitizeText(body.logoUrl, 500)
+            : undefined
+          : existing.logoUrl,
       accentHex:
         body.accentHex && /^#[0-9a-fA-F]{6}$/.test(body.accentHex) ? body.accentHex : existing.accentHex,
       downloadable: body.downloadable !== undefined ? Boolean(body.downloadable) : existing.downloadable,
@@ -2518,6 +2870,7 @@ async function startServer() {
       isBdixOnly: body.isBdixOnly !== false,
       description: sanitizeText(body.description, 260),
       tags,
+      logoUrl: body.logoUrl && isSafeHttpUrl(sanitizeText(body.logoUrl, 500)) ? sanitizeText(body.logoUrl, 500) : undefined,
       isActive: body.isActive !== false,
       order: db.sites.length + 1,
     };
@@ -2567,6 +2920,12 @@ async function startServer() {
       isBdixOnly: body.isBdixOnly !== undefined ? Boolean(body.isBdixOnly) : existing.isBdixOnly,
       description: body.description !== undefined ? sanitizeText(body.description, 260) : existing.description,
       tags,
+      logoUrl:
+        body.logoUrl !== undefined
+          ? isSafeHttpUrl(sanitizeText(body.logoUrl, 500))
+            ? sanitizeText(body.logoUrl, 500)
+            : undefined
+          : existing.logoUrl,
       isActive: body.isActive !== undefined ? Boolean(body.isActive) : existing.isActive,
     };
 
@@ -3246,6 +3605,9 @@ async function startServer() {
     setTimeout(() => {
       void refreshServerReachability().then(() => refreshTvSnapshotsInBackground());
     }, 1500);
+    setTimeout(() => {
+      void syncAllLogosAndIcons(false);
+    }, 3500);
     if ((process.env.STC_PANEL_API_KEY || '').trim()) {
       setTimeout(() => {
         void syncFromStcPanel();

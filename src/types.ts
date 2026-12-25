@@ -60,6 +60,7 @@ export interface TVChannel {
   isFeatured?: boolean;
   isActive: boolean;
   logoText?: string;
+  logoUrl?: string;
   accentHex?: string;
   downloadable?: boolean;
   description?: string;
@@ -79,6 +80,7 @@ export interface BdixSite {
   isBdixOnly: boolean;
   description: string;
   tags: string[];
+  logoUrl?: string;
   isActive: boolean;
   order?: number;
 }

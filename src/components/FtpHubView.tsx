@@ -1,5 +1,5 @@
 import { ExternalLink, Globe, Play, RefreshCw, Search, Server } from 'lucide-react';
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import type { BdixSite, ReachabilityResult, SiteCategory } from '../types.ts';
 import { getHostnameLabel, isSafeHttpUrl } from '../utils/networkProbe.ts';
 
@@ -49,6 +49,55 @@ function siteStatusMeta(r?: ReachabilityResult): { text: string; className: stri
   return { text: 'Offline', className: 'text-rose-400', dotClass: 'bg-rose-500/80' };
 }
 
+const SiteLogoTile: React.FC<{
+  site: BdixSite;
+  hasCachedIcon: boolean;
+  sizeClass?: string;
+}> = ({ site, hasCachedIcon, sizeClass = 'w-9 h-9' }) => {
+  const [stage, setStage] = useState<0 | 1 | 2>(0);
+  const cachedSrc = hasCachedIcon ? `/api/site/icon/${encodeURIComponent(site.id)}` : '';
+  const remoteSrc = site.logoUrl && /^https?:\/\//i.test(site.logoUrl) ? site.logoUrl : '';
+  const src = stage === 0 ? cachedSrc || remoteSrc : stage === 1 ? remoteSrc : '';
+
+  useEffect(() => {
+    setStage(0);
+  }, [site.id, hasCachedIcon, site.logoUrl]);
+
+  const initials = site.name
+    .replace(/[^a-zA-Z0-9\s]/g, '')
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((p) => p[0])
+    .join('')
+    .toUpperCase() || 'FT';
+
+  return (
+    <div
+      className={`${sizeClass} rounded-xl bg-[#0B0F17] border border-white/10 overflow-hidden flex items-center justify-center shrink-0`}
+    >
+      {src && stage < 2 ? (
+        <img
+          src={src}
+          alt={site.name}
+          loading="lazy"
+          referrerPolicy="no-referrer"
+          onError={() => {
+            if (stage === 0 && cachedSrc && remoteSrc && cachedSrc !== remoteSrc) {
+              setStage(1);
+            } else {
+              setStage(2);
+            }
+          }}
+          className="w-full h-full object-contain p-1"
+        />
+      ) : (
+        <span className="font-display text-[11px] font-bold text-[#FDBA74]">{initials}</span>
+      )}
+    </div>
+  );
+};
+
 export const FtpHubView: React.FC<FtpHubViewProps> = ({
   sites,
   reachability,
@@ -61,6 +110,22 @@ export const FtpHubView: React.FC<FtpHubViewProps> = ({
   const [category, setCategory] = useState<'All' | 'Reachable' | SiteCategory>('All');
   const [query, setQuery] = useState('');
   const [showOffline, setShowOffline] = useState(false);
+  const [iconIds, setIconIds] = useState<Set<string>>(new Set());
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/site/icons', { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { ids?: string[] } | null) => {
+        if (active && data && Array.isArray(data.ids)) {
+          setIconIds(new Set(data.ids));
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const primarySites = useMemo(
     () => sites.filter((s) => s.isActive && s.isPrimary),
@@ -177,15 +242,25 @@ export const FtpHubView: React.FC<FtpHubViewProps> = ({
                     onClick={() => onOpenInside(site)}
                     className="space-y-2 text-left w-full"
                   >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-xs font-medium text-[#F97316]">
-                        Primary · {getHostnameLabel(site.url)}
-                      </span>
-                      <span className={`text-xs font-medium tabular-nums ${st.className}`}>
-                        {st.text}
-                      </span>
+                    <div className="flex items-start gap-3">
+                      <SiteLogoTile
+                        site={site}
+                        hasCachedIcon={iconIds.has(site.id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 80))}
+                        sizeClass="w-11 h-11"
+                      />
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-xs font-medium text-[#F97316]">
+                            Primary · {getHostnameLabel(site.url)}
+                          </span>
+                          <span className={`inline-flex items-center gap-1.5 text-xs font-medium tabular-nums ${st.className}`}>
+                            <span className={`w-1.5 h-1.5 rounded-full ${st.dotClass}`} />
+                            {st.text}
+                          </span>
+                        </div>
+                        <h3 className="font-display text-xl font-semibold text-white truncate">{site.name}</h3>
+                      </div>
                     </div>
-                    <h3 className="font-display text-xl font-semibold text-white">{site.name}</h3>
                     <p className="text-sm text-slate-300 leading-relaxed">{site.description}</p>
                   </button>
                   <div className="flex flex-wrap items-center gap-2.5">
@@ -268,24 +343,33 @@ export const FtpHubView: React.FC<FtpHubViewProps> = ({
                     onClick={() => onOpenInside(site)}
                     className="space-y-2 text-left w-full"
                   >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="flex items-center gap-2 text-xs text-slate-400 min-w-0">
-                        {site.isBdixOnly ? (
-                          <Server className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-                        ) : (
-                          <Globe className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-                        )}
-                        <span className="truncate">{site.isp}</span>
+                    <div className="flex items-start justify-between gap-2.5">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <SiteLogoTile
+                          site={site}
+                          hasCachedIcon={iconIds.has(site.id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 80))}
+                          sizeClass="w-9 h-9"
+                        />
+                        <div className="min-w-0">
+                          <h3 className="font-display text-sm sm:text-base font-semibold text-white truncate">
+                            {site.name}
+                          </h3>
+                          <div className="flex items-center gap-1.5 text-[11px] text-slate-400 min-w-0">
+                            {site.isBdixOnly ? (
+                              <Server className="w-3 h-3 text-slate-500 shrink-0" />
+                            ) : (
+                              <Globe className="w-3 h-3 text-slate-500 shrink-0" />
+                            )}
+                            <span className="truncate">{site.isp}</span>
+                          </div>
+                        </div>
                       </div>
-                      <span className={`inline-flex items-center gap-1.5 text-[11px] font-medium shrink-0 tabular-nums ${st.className}`}>
+                      <span className={`inline-flex items-center gap-1.5 text-[11px] font-medium shrink-0 tabular-nums pt-0.5 ${st.className}`}>
                         <span className={`w-1.5 h-1.5 rounded-full ${st.dotClass}`} />
                         {st.text}
                       </span>
                     </div>
 
-                    <h3 className="font-display text-base font-semibold text-white">
-                      {site.name}
-                    </h3>
                     <p className="text-xs text-slate-400 leading-relaxed line-clamp-2">
                       {site.description}
                     </p>
