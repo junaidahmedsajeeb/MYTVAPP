@@ -554,6 +554,7 @@ export default function App() {
             settings={settings}
             featured={featured}
             isPlayerSuspended={Boolean(openPortal)}
+            onOpenFtpTab={() => switchTab('ftp')}
           />
         )}
 

@@ -8,6 +8,10 @@ coverage/
 !.env.example
 data/poster-cache/
 data/tv-snapshots/
+data/tv-logos/
+data/site-icons/
+data/channel-health.json
+data/catalog-cache.json
 data/private-*
 data/flussonic.conf
 

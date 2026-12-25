@@ -42,6 +42,7 @@ interface LiveTvViewProps {
   settings: AppSettings;
   featured?: FeaturedLineup | null;
   isPlayerSuspended?: boolean;
+  onOpenFtpTab?: () => void;
 }
 
 function isSafeExternalUrl(raw?: string): boolean {
@@ -240,6 +241,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
   settings,
   featured,
   isPlayerSuspended = false,
+  onOpenFtpTab,
 }) => {
   const features = { ...DEFAULT_FEATURES, ...(settings.features || {}) };
   const orderedSections = useMemo(() => {
@@ -254,6 +256,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
   const [showOffline, setShowOffline] = useState(false);
   const [snapshotIds, setSnapshotIds] = useState<Set<string>>(new Set());
   const [logoIds, setLogoIds] = useState<Set<string>>(new Set());
+  const [siteIconIds, setSiteIconIds] = useState<Set<string>>(new Set());
   const channelGridRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
@@ -282,8 +285,21 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
         // ignore
       }
     };
+    const loadSiteIcons = async () => {
+      try {
+        const res = await fetch('/api/site/icons', { cache: 'no-store' });
+        if (!res.ok) return;
+        const data = (await res.json()) as { ids?: string[] };
+        if (active && Array.isArray(data.ids)) {
+          setSiteIconIds(new Set(data.ids));
+        }
+      } catch {
+        // ignore
+      }
+    };
     void loadSnapshots();
     void loadLogos();
+    void loadSiteIcons();
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
         void loadSnapshots();
@@ -776,16 +792,145 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
           </section>
         );
 
-      case 'serverShowcase':
+      case 'serverShowcase': {
         if (!features.showServerShowcase) return null;
-        return (
-          <ServerContentShowcase
-            key={section.id}
-            sites={sites}
-            reachability={reachability}
-            onOpenPortalModal={onOpenPortalModal}
-          />
+        const activeMediaSites = sites.filter(
+          (s) => s.isActive && s.category !== 'IPTV Playlist'
         );
+        const liveMediaCount = activeMediaSites.filter((s) => {
+          const st = reachability[s.url]?.status;
+          return st === 'working' || st === 'slow';
+        }).length;
+        const visibleStripSites = (
+          liveMediaCount > 0
+            ? activeMediaSites.filter(
+                (s) =>
+                  s.isPrimary ||
+                  reachability[s.url]?.status === 'working' ||
+                  reachability[s.url]?.status === 'slow'
+              )
+            : activeMediaSites
+        ).slice(0, 14);
+        return (
+          <section key={section.id} className="space-y-4 sm:space-y-5 pt-2 border-t border-white/8">
+            {/* Compact FTP Media Portals Strip (right below the TV section on the main front page) */}
+            {visibleStripSites.length > 0 && (
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between gap-2 px-0.5">
+                  <div className="min-w-0 flex items-center gap-2">
+                    <h2 className="font-display text-base sm:text-xl font-semibold text-white truncate">
+                      FTP Media & Movies
+                    </h2>
+                    {liveMediaCount > 0 && (
+                      <span className="text-[11px] font-medium text-emerald-400 tabular-nums shrink-0">
+                        · {liveMediaCount} live
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {onOpenFtpTab && features.showFtpTab && (
+                      <button
+                        type="button"
+                        onClick={onOpenFtpTab}
+                        className="text-xs font-medium text-[#F97316] hover:text-[#FDBA74] whitespace-nowrap"
+                      >
+                        All FTP
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <div className="flex items-stretch gap-2 sm:gap-2.5 overflow-x-auto no-scrollbar touch-scroll pb-1 snap-x">
+                  {visibleStripSites.map((site) => {
+                    const reach = reachability[site.url];
+                    const slug = site.id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 80);
+                    const hasIcon = siteIconIds.has(slug);
+                    const iconSrc = hasIcon
+                      ? `/api/site/icon/${encodeURIComponent(site.id)}`
+                      : site.logoUrl && /^https?:\/\//i.test(site.logoUrl)
+                        ? site.logoUrl
+                        : '';
+                    const initials =
+                      site.name
+                        .replace(/[^a-zA-Z0-9\s]/g, '')
+                        .split(/\s+/)
+                        .filter(Boolean)
+                        .slice(0, 2)
+                        .map((w) => w[0])
+                        .join('')
+                        .toUpperCase() || 'FT';
+                    const dotColor =
+                      reach?.status === 'working'
+                        ? 'bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.85)]'
+                        : reach?.status === 'slow'
+                          ? 'bg-amber-400'
+                          : reach?.status === 'unreachable'
+                            ? 'bg-rose-500'
+                            : 'bg-slate-500';
+                    return (
+                      <button
+                        key={`home-site-${site.id}`}
+                        type="button"
+                        onClick={() => onOpenPortalModal(site, site.url)}
+                        className="snap-start fanta-card-lift shrink-0 w-[92px] sm:w-[106px] lg:w-[116px] rounded-2xl p-1.5 sm:p-2 border border-white/8 hover:border-[#F97316]/55 bg-[#11151D] hover:bg-[#161C27] flex flex-col items-center gap-1.5 text-center transition-all"
+                      >
+                        <div className="relative w-full aspect-[16/11] rounded-xl bg-[#0B0F17] border border-white/8 overflow-hidden flex items-center justify-center">
+                          {iconSrc ? (
+                            <img
+                              src={iconSrc}
+                              alt={site.name}
+                              loading="lazy"
+                              referrerPolicy="no-referrer"
+                              onError={(e) => {
+                                e.currentTarget.style.display = 'none';
+                              }}
+                              className="w-full h-full object-contain p-1.5"
+                            />
+                          ) : (
+                            <span className="font-display text-xs font-bold text-[#FDBA74]">
+                              {initials}
+                            </span>
+                          )}
+                          <span
+                            aria-hidden="true"
+                            className={`absolute top-1 right-1 w-2 h-2 rounded-full ring-2 ring-[#0D1117] ${dotColor}`}
+                          />
+                        </div>
+                        <div className="w-full min-w-0 space-y-0.5 px-0.5 pb-0.5">
+                          <p className="text-[11px] font-semibold leading-tight text-white truncate">
+                            {site.name}
+                          </p>
+                          <p
+                            className={`text-[9.5px] leading-tight truncate tabular-nums ${
+                              reach?.status === 'working'
+                                ? 'text-emerald-400'
+                                : reach?.status === 'slow'
+                                  ? 'text-amber-400'
+                                  : 'text-slate-400'
+                            }`}
+                          >
+                            {reach?.latencyMs
+                              ? `${reach.latencyMs} ms`
+                              : site.isPrimary
+                                ? 'Primary'
+                                : site.category.split(' ')[0]}
+                          </p>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* Live Movies & Series Poster Showcase */}
+            <ServerContentShowcase
+              sites={sites}
+              reachability={reachability}
+              onOpenPortalModal={onOpenPortalModal}
+            />
+          </section>
+        );
+      }
 
       case 'channelGrid':
         return (
