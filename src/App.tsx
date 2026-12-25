@@ -404,14 +404,14 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  // Public navigation NEVER shows the Admin panel (accessible strictly via /admin)
-  const navItems: { id: ActiveTab; label: string; mobileLabel: string; icon: React.ReactNode }[] = [
-    { id: 'tv', label: 'Live TV', mobileLabel: 'Home', icon: <Tv className="w-5 h-5" /> },
+  // Public navigation NEVER exposes Admin or APK/upload internals (strictly via hidden /admin)
+  const navItems: { id: ActiveTab; label: string; shortLabel: string; mobileLabel: string; icon: React.ReactNode }[] = [
+    { id: 'tv', label: 'Live TV', shortLabel: 'TV', mobileLabel: 'Home', icon: <Tv className="w-5 h-5" /> },
     ...(features.showFtpTab
-      ? [{ id: 'ftp' as ActiveTab, label: 'FTP Sites', mobileLabel: 'FTP', icon: <Globe className="w-5 h-5" /> }]
+      ? [{ id: 'ftp' as ActiveTab, label: 'FTP Sites', shortLabel: 'FTP', mobileLabel: 'FTP', icon: <Globe className="w-5 h-5" /> }]
       : []),
     ...(features.showDownloadsTab
-      ? [{ id: 'saved' as ActiveTab, label: 'Downloads', mobileLabel: 'Saved', icon: <Bookmark className="w-5 h-5" /> }]
+      ? [{ id: 'saved' as ActiveTab, label: 'Saved', shortLabel: 'Saved', mobileLabel: 'Saved', icon: <Bookmark className="w-5 h-5" /> }]
       : []),
   ];
 
@@ -432,62 +432,63 @@ export default function App() {
         </div>
       )}
 
-      {/* Clean 3-Zone Top Bar Contract (standalone minimal bar on private /admin route) */}
-      <header className="sticky top-0 z-30 h-14 sm:h-16 bg-[#080A0F]/88 backdrop-blur-lg border-b border-white/8">
-        <div className="max-w-[1440px] mx-auto h-full px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-8">
-          {/* Zone 1: Bespoke FanTa wordmark */}
+      {/* Ultra-Compact Dynamic Header for Phone, Tablet, Laptop, Desktop & Smart TV */}
+      <header className="sticky top-0 z-30 h-12 sm:h-13 lg:h-14 bg-[#080A0F]/92 backdrop-blur-xl border-b border-white/8">
+        <div className="max-w-[1440px] mx-auto h-full px-3 sm:px-5 lg:px-8 flex items-center justify-between gap-3 sm:gap-6">
+          {/* Zone 1: Compact Brand Wordmark */}
           <button
             onClick={() => (activeTab === 'admin' ? exitAdminRoute() : switchTab('tv'))}
             aria-label="FanTa Home"
-            className="whitespace-nowrap shrink-0"
+            className="whitespace-nowrap shrink-0 flex items-center"
           >
             <FanTaLogo size="sm" />
           </button>
 
-          {/* Zone 2: Clean Single-Line Nav Links (desktop) */}
+          {/* Zone 2: Dynamic Single-Line Nav (tablet/laptop/desktop/TV) */}
           {activeTab !== 'admin' ? (
-            <nav className="hidden md:flex items-center gap-8 text-sm font-medium">
-              {navItems.map((item) => (
-                <button
-                  key={item.id}
-                  onClick={() => switchTab(item.id)}
-                  className={`relative py-1 transition-colors whitespace-nowrap shrink-0 ${
-                    activeTab === item.id ? 'text-white' : 'text-slate-400 hover:text-slate-100'
-                  }`}
-                >
-                  {item.label}
-                  {activeTab === item.id && (
-                    <span
-                      className="absolute inset-x-0 -bottom-[17px] h-[2px]"
-                      style={{ backgroundColor: accentHex }}
-                    />
-                  )}
-                </button>
-              ))}
+            <nav className="hidden sm:flex items-center gap-1 md:gap-2 p-1 rounded-xl bg-white/[0.03] border border-white/[0.06] text-xs md:text-[13px] font-medium">
+              {navItems.map((item) => {
+                const active = activeTab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    onClick={() => switchTab(item.id)}
+                    className={`relative px-3 md:px-4 py-1.5 rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+                      active
+                        ? 'bg-[#F97316] text-white shadow-[0_4px_14px_-6px_rgba(249,115,22,0.8)]'
+                        : 'text-slate-300 hover:text-white hover:bg-white/6'
+                    }`}
+                    style={active ? { backgroundColor: accentHex } : undefined}
+                  >
+                    <span className="md:hidden">{item.shortLabel}</span>
+                    <span className="hidden md:inline">{item.label}</span>
+                  </button>
+                );
+              })}
             </nav>
           ) : (
-            <span className="text-xs font-medium uppercase tracking-wider text-slate-400">
+            <span className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
               Admin Console
             </span>
           )}
 
-          {/* Zone 3: Handy Home shortcut on sub-pages + 1 Primary Action */}
-          <div className="flex items-center gap-2 shrink-0">
+          {/* Zone 3: Handy Home shortcut on sub-tabs + Compact TV Mode Toggle */}
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             {activeTab !== 'admin' && activeTab !== 'tv' && (
               <button
                 onClick={() => switchTab('tv')}
                 title="Go to Home"
                 aria-label="Go to Home"
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium bg-white/8 hover:bg-white/14 text-slate-100 transition-colors whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1 h-8 sm:h-9 px-2.5 sm:px-3 rounded-lg text-xs font-medium bg-white/8 hover:bg-white/14 text-slate-100 transition-colors whitespace-nowrap shrink-0"
               >
                 <Home className="w-3.5 h-3.5 text-[#F97316]" />
-                <span className="hidden sm:inline">Home</span>
+                <span className="hidden md:inline">Home</span>
               </button>
             )}
             {activeTab === 'admin' ? (
               <button
                 onClick={exitAdminRoute}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium bg-white/8 hover:bg-white/14 text-slate-100 transition-colors whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1.5 h-8 sm:h-9 px-3 rounded-lg text-xs font-medium bg-white/8 hover:bg-white/14 text-slate-100 transition-colors whitespace-nowrap shrink-0"
               >
                 <ArrowLeft className="w-3.5 h-3.5" />
                 Back to Site
@@ -495,17 +496,19 @@ export default function App() {
             ) : features.showTvModeButton ? (
               <button
                 onClick={() => setTvMode((v) => !v)}
-                className="px-3.5 sm:px-4 py-2 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1.5 h-8 sm:h-9 px-2.5 sm:px-3.5 rounded-lg text-[11px] sm:text-xs font-medium transition-colors whitespace-nowrap shrink-0"
                 style={
                   tvMode
                     ? { backgroundColor: accentHex, color: '#ffffff' }
                     : { backgroundColor: 'rgba(255,255,255,0.08)', color: '#f1f5f9' }
                 }
               >
-                {tvMode ? 'TV On' : 'TV Mode'}
+                <Tv className="w-3.5 h-3.5 sm:hidden" />
+                <span className="hidden sm:inline">{tvMode ? 'TV On' : 'TV Mode'}</span>
+                <span className="sm:hidden">{tvMode ? 'On' : 'TV'}</span>
               </button>
             ) : (
-              <span className="w-10" />
+              <span className="w-8" />
             )}
           </div>
         </div>
@@ -514,7 +517,7 @@ export default function App() {
       {/* Main Content with Smooth Compositor View Transition */}
       <main
         key={activeTab}
-        className="fanta-view-enter flex-1 w-full max-w-[1440px] mx-auto px-3 sm:px-6 lg:px-8 py-3 sm:py-8 pb-24 md:pb-14"
+        className="fanta-view-enter flex-1 w-full max-w-[1440px] mx-auto px-3 sm:px-5 lg:px-8 py-2 sm:py-4 lg:py-5 pb-24 sm:pb-12"
       >
         {activeTab === 'tv' && (
           <LiveTvView
@@ -635,10 +638,10 @@ export default function App() {
         </div>
       )}
 
-      {/* Quiet Centralized Footer */}
+      {/* Quiet Centralized Footer (no public admin/dev downloads exposed) */}
       {features.showFooter && activeTab !== 'admin' && (
-        <footer className="hidden md:block border-t border-white/8 bg-[#080A0F]/80">
-          <div className="max-w-[1440px] mx-auto px-6 lg:px-8 py-6 flex flex-col items-center justify-center gap-2.5 text-xs text-slate-500">
+        <footer className="hidden sm:block border-t border-white/8 bg-[#080A0F]/80">
+          <div className="max-w-[1440px] mx-auto px-6 lg:px-8 py-5 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-500">
             <FanTaLogo size="sm" />
             <div className="flex items-center gap-5">
               <a
@@ -657,23 +660,16 @@ export default function App() {
               >
                 stcfunbd.blogspot.com
               </a>
-              <a
-                href="/api/export/playlist.m3u8"
-                download="fanta-bdix-channels.m3u8"
-                className="hover:text-slate-300 transition-colors"
-              >
-                M3U8 Playlist
-              </a>
             </div>
           </div>
         </footer>
       )}
 
-      {/* Mobile Bottom Navigation Bar (hidden on private /admin route) */}
+      {/* Mobile Bottom Navigation Bar (phones only — hidden on tablet/laptop/desktop/TV & /admin) */}
       {activeTab !== 'admin' && (
         <nav
           aria-label="Primary navigation"
-          className="md:hidden fixed bottom-0 inset-x-0 z-40 min-h-[60px] pb-safe bg-[#090C12]/96 backdrop-blur-xl border-t border-white/10 grid items-stretch"
+          className="sm:hidden fixed bottom-0 inset-x-0 z-40 min-h-[58px] pb-safe bg-[#090C12]/96 backdrop-blur-xl border-t border-white/10 grid items-stretch"
           style={{ gridTemplateColumns: `repeat(${navItems.length}, minmax(0, 1fr))` }}
         >
           {navItems.map((item) => {

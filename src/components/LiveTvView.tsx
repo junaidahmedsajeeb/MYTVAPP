@@ -15,8 +15,8 @@ import type {
   ReachabilityResult,
   TVChannel,
 } from '../types.ts';
-import { FanTaLogo } from './FanTaLogo.tsx';
 import { FanTaPlayer } from './FanTaPlayer.tsx';
+import { PWAInstallButton } from './PWAInstallButton.tsx';
 import { ServerContentShowcase } from './ServerContentShowcase.tsx';
 
 interface LiveTvViewProps {
@@ -385,15 +385,8 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
     switch (section.type) {
       case 'hero':
         return (
-          <section key={section.id} className="hidden sm:block text-center max-w-2xl mx-auto pt-2 sm:pt-4 space-y-3">
-            <div className="flex justify-center">
-              <FanTaLogo size="lg" />
-            </div>
-            <p className="text-sm sm:text-base text-slate-300 leading-relaxed [text-wrap:balance]">
-              {settings.appTagline ||
-                section.subtitle ||
-                'Live Bangladesh TV, movies & reachable BDIX entertainment — tuned smoothly for Android, Smart TV, and desktop.'}
-            </p>
+          <section key={section.id} className="flex justify-center pt-0.5 sm:pt-1">
+            <PWAInstallButton variant="banner" />
           </section>
         );
 
@@ -401,7 +394,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
         return (
           <section
             key={section.id}
-            className="sticky top-14 z-20 -mx-3 -mt-3 sm:mx-0 sm:mt-0 sm:static sm:z-auto max-w-5xl sm:mx-auto space-y-5"
+            className="sticky top-12 z-20 -mx-3 sm:mx-0 sm:static sm:z-auto w-auto sm:w-full max-w-4xl lg:max-w-[980px] xl:max-w-[1080px] 2xl:max-w-[1260px] sm:mx-auto space-y-4"
           >
             <div
               key={activeChannel?.id || 'hero-empty'}
@@ -896,5 +889,5 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
     }
   };
 
-  return <div className="space-y-6 sm:space-y-12">{orderedSections.map(renderSection)}</div>;
+  return <div className="space-y-4 sm:space-y-6 lg:space-y-8">{orderedSections.map(renderSection)}</div>;
 };
