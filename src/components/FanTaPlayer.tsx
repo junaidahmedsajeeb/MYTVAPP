@@ -23,6 +23,7 @@ import {
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { PlayerMode, ReachabilityResult, TVChannel, ZoomMode } from '../types.ts';
 import { isSafeHttpUrl } from '../utils/networkProbe.ts';
+import { PWAInstallButton } from './PWAInstallButton.tsx';
 
 // Silence internal mpegts.js console error dumps (offline streams are handled cleanly in UI)
 if (typeof window !== 'undefined' && mpegts.LoggingControl) {
@@ -1113,7 +1114,7 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
                 <button
                   onClick={cycleSpeed}
                   title="Playback speed"
-                  className="px-2.5 h-[36px] rounded-lg text-xs font-mono text-white/90 hover:text-white hover:bg-white/10 transition-colors whitespace-nowrap"
+                  className="hidden sm:inline-flex items-center px-2.5 h-[36px] rounded-lg text-xs font-mono text-white/90 hover:text-white hover:bg-white/10 transition-colors whitespace-nowrap"
                 >
                   {SPEEDS[speedIdx]}×
                 </button>
@@ -1245,17 +1246,17 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 flex-wrap w-full sm:w-auto">
             <button
               onClick={onPrevChannel}
-              className="inline-flex items-center gap-1 px-3 py-2 rounded-lg bg-white/6 hover:bg-white/12 text-xs font-medium text-slate-200 transition-colors whitespace-nowrap"
+              className="inline-flex items-center gap-1 px-2.5 sm:px-3 py-2 rounded-lg bg-white/6 hover:bg-white/12 text-xs font-medium text-slate-200 transition-colors whitespace-nowrap"
             >
               <ChevronLeft className="w-3.5 h-3.5" />
               Prev
             </button>
             <button
               onClick={onNextChannel}
-              className="inline-flex items-center gap-1 px-3 py-2 rounded-lg bg-white/6 hover:bg-white/12 text-xs font-medium text-slate-200 transition-colors whitespace-nowrap"
+              className="inline-flex items-center gap-1 px-2.5 sm:px-3 py-2 rounded-lg bg-white/6 hover:bg-white/12 text-xs font-medium text-slate-200 transition-colors whitespace-nowrap"
             >
               Next
               <ChevronRight className="w-3.5 h-3.5" />
@@ -1275,7 +1276,7 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
             {isEmbed && (
               <button
                 onClick={() => onModeChange('max')}
-                className="inline-flex items-center gap-1 px-3 py-2 rounded-lg bg-white/6 hover:bg-white/12 text-xs font-medium text-slate-200 transition-colors whitespace-nowrap"
+                className="inline-flex items-center gap-1 px-2.5 sm:px-3 py-2 rounded-lg bg-white/6 hover:bg-white/12 text-xs font-medium text-slate-200 transition-colors whitespace-nowrap"
               >
                 <Maximize2 className="w-3.5 h-3.5" />
                 Max
@@ -1287,7 +1288,7 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
                 download
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#F97316]/15 hover:bg-[#F97316]/25 text-xs font-medium text-[#FDBA74] transition-colors whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-lg bg-[#F97316]/15 hover:bg-[#F97316]/25 text-xs font-medium text-[#FDBA74] transition-colors whitespace-nowrap"
               >
                 <Download className="w-3.5 h-3.5" />
                 Download
@@ -1299,12 +1300,15 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
                 target="_blank"
                 rel="noopener noreferrer"
                 title="Open stream URL externally"
-                className="inline-flex items-center gap-1 px-3 py-2 rounded-lg bg-white/6 hover:bg-white/12 text-xs font-medium text-slate-200 transition-colors whitespace-nowrap"
+                className="inline-flex items-center gap-1 px-2.5 sm:px-3 py-2 rounded-lg bg-white/6 hover:bg-white/12 text-xs font-medium text-slate-200 transition-colors whitespace-nowrap"
               >
                 <ExternalLink className="w-3.5 h-3.5" />
-                Open
+                <span className="hidden sm:inline">Open</span>
               </a>
             )}
+            <div className="ml-auto sm:ml-1">
+              <PWAInstallButton variant="inline" />
+            </div>
           </div>
         </div>
       )}

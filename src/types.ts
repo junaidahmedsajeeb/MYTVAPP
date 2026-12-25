@@ -57,6 +57,7 @@ export interface TVChannel {
   language: string;
   sourceName: string;
   isPrimary?: boolean;
+  isFeatured?: boolean;
   isActive: boolean;
   logoText?: string;
   accentHex?: string;

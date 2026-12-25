@@ -25,22 +25,28 @@ const SITE_CATEGORIES: ('All' | 'Reachable' | SiteCategory)[] = [
   'Directory',
 ];
 
-function siteStatusMeta(r?: ReachabilityResult): { text: string; className: string } {
-  if (!r || r.status === 'unknown') return { text: 'Not checked', className: 'text-slate-400' };
-  if (r.status === 'checking') return { text: 'Checking...', className: 'text-slate-400' };
+function siteStatusMeta(r?: ReachabilityResult): { text: string; className: string; dotClass: string } {
+  if (!r || r.status === 'unknown') {
+    return { text: 'Not checked', className: 'text-slate-400', dotClass: 'bg-slate-600' };
+  }
+  if (r.status === 'checking') {
+    return { text: 'Checking...', className: 'text-slate-400', dotClass: 'bg-slate-400 animate-pulse' };
+  }
   if (r.status === 'working') {
     return {
-      text: r.latencyMs ? `Reachable · ${r.latencyMs} ms` : 'Reachable',
+      text: r.latencyMs ? `${r.latencyMs} ms` : 'Online',
       className: 'text-emerald-400',
+      dotClass: 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.75)]',
     };
   }
   if (r.status === 'slow') {
     return {
       text: r.latencyMs ? `Slow · ${r.latencyMs} ms` : 'Slow',
       className: 'text-amber-400',
+      dotClass: 'bg-amber-400',
     };
   }
-  return { text: 'Unreachable on current ISP', className: 'text-rose-400' };
+  return { text: 'Offline', className: 'text-rose-400', dotClass: 'bg-rose-500/80' };
 }
 
 export const FtpHubView: React.FC<FtpHubViewProps> = ({
@@ -248,14 +254,14 @@ export const FtpHubView: React.FC<FtpHubViewProps> = ({
             </p>
           </div>
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-4">
             {filteredSites.map((site) => {
               const st = siteStatusMeta(reachability[site.url]);
               const safeUrl = isSafeHttpUrl(site.url) ? site.url : '';
               return (
                 <div
                   key={site.id}
-                  className="fanta-card-lift rounded-2xl bg-[#11151D] border border-white/8 hover:border-white/22 transition-colors p-4 sm:p-5 flex flex-col justify-between gap-4"
+                  className="fanta-card-lift rounded-2xl bg-[#11151D] border border-white/8 hover:border-[#F97316]/45 transition-all p-4 sm:p-5 flex flex-col justify-between gap-3.5"
                 >
                   <button
                     type="button"
@@ -271,7 +277,8 @@ export const FtpHubView: React.FC<FtpHubViewProps> = ({
                         )}
                         <span className="truncate">{site.isp}</span>
                       </div>
-                      <span className={`text-[11px] font-medium shrink-0 tabular-nums ${st.className}`}>
+                      <span className={`inline-flex items-center gap-1.5 text-[11px] font-medium shrink-0 tabular-nums ${st.className}`}>
+                        <span className={`w-1.5 h-1.5 rounded-full ${st.dotClass}`} />
                         {st.text}
                       </span>
                     </div>

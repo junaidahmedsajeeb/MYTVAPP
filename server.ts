@@ -640,10 +640,15 @@ async function startServer() {
           const ra = rank(a);
           const rb = rank(b);
           if (ra !== rb) return ra - rb;
-          // Prefer STC Flussonic channels first, then highest uptime, then lowest real latency
+          // Admin-featured channels always lead inside each online health tier
+          if (Boolean(a.isFeatured) !== Boolean(b.isFeatured)) return a.isFeatured ? -1 : 1;
+          // Prefer STC Flussonic channels first, then admin priority order, uptime, and latency
           const sa = isStcServerChannel(a);
           const sb = isStcServerChannel(b);
           if (sa !== sb) return sa ? -1 : 1;
+          const oa = a.order ?? 9999;
+          const ob = b.order ?? 9999;
+          if (oa !== ob) return oa - ob;
           const ua = serverReachability[a.streamUrl]?.uptimePct ?? 0;
           const ub = serverReachability[b.streamUrl]?.uptimePct ?? 0;
           if (ua !== ub) return ub - ua;
@@ -2382,6 +2387,7 @@ async function startServer() {
       language: sanitizeText(body.language, 32) || 'Bangla',
       sourceName: sanitizeText(body.sourceName, 48) || 'Admin Source',
       isPrimary: Boolean(body.isPrimary),
+      isFeatured: Boolean(body.isFeatured),
       isActive: body.isActive !== false,
       logoText: (sanitizeText(body.logoText, 4) || name.slice(0, 3)).toUpperCase(),
       accentHex: /^#[0-9a-fA-F]{6}$/.test(body.accentHex || '') ? body.accentHex : '#F97316',
@@ -2426,6 +2432,7 @@ async function startServer() {
       language: body.language !== undefined ? sanitizeText(body.language, 32) : existing.language,
       sourceName: body.sourceName !== undefined ? sanitizeText(body.sourceName, 48) : existing.sourceName,
       isPrimary: body.isPrimary !== undefined ? Boolean(body.isPrimary) : existing.isPrimary,
+      isFeatured: body.isFeatured !== undefined ? Boolean(body.isFeatured) : existing.isFeatured,
       isActive: body.isActive !== undefined ? Boolean(body.isActive) : existing.isActive,
       logoText: body.logoText !== undefined ? sanitizeText(body.logoText, 4).toUpperCase() : existing.logoText,
       accentHex:

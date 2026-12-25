@@ -1,5 +1,8 @@
 import {
+  ArrowDown,
+  ArrowUp,
   Check,
+  ChevronsUp,
   Download,
   GripVertical,
   Lock,
@@ -7,6 +10,8 @@ import {
   Plus,
   RefreshCw,
   RotateCcw,
+  Search,
+  Star,
   Trash2,
   Upload,
 } from 'lucide-react';
@@ -95,6 +100,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [chSourceName, setChSourceName] = useState('STC / BDIX');
   const [chDownloadable, setChDownloadable] = useState(false);
   const [chPrimary, setChPrimary] = useState(false);
+  const [chFeatured, setChFeatured] = useState(false);
 
   // Site form state
   const [sName, setSName] = useState('');
@@ -125,11 +131,24 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [settingsForm, setSettingsForm] = useState<AppSettings>(settings);
   const [savingApk, setSavingApk] = useState(false);
 
-  // Drag-and-drop row reordering state
+  // Drag-and-drop row reordering state (+ optimistic lists for instant feel)
+  const [localChannels, setLocalChannels] = useState<TVChannel[]>(channels);
+  const [localSites, setLocalSites] = useState<BdixSite[]>(sites);
+  const [chFilter, setChFilter] = useState<'all' | 'featured' | 'primary' | 'hidden'>('all');
+  const [chSearch, setChSearch] = useState('');
+  const [siteSearch, setSiteSearch] = useState('');
   const [dragChId, setDragChId] = useState<string | null>(null);
   const [dragOverChId, setDragOverChId] = useState<string | null>(null);
   const [dragSiteId, setDragSiteId] = useState<string | null>(null);
   const [dragOverSiteId, setDragOverSiteId] = useState<string | null>(null);
+
+  useEffect(() => {
+    setLocalChannels([...channels].sort((a, b) => (a.order ?? 9999) - (b.order ?? 9999) || a.number - b.number));
+  }, [channels]);
+
+  useEffect(() => {
+    setLocalSites([...sites].sort((a, b) => (a.order ?? 9999) - (b.order ?? 9999)));
+  }, [sites]);
 
   useEffect(() => {
     setApkForm(apkRelease);
@@ -256,6 +275,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           sourceName: chSourceName,
           downloadable: chDownloadable,
           isPrimary: chPrimary,
+          isFeatured: chFeatured,
         }),
       });
       const data = await res.json();
@@ -268,6 +288,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       setChStreamUrl('');
       setChBackupUrl('');
       setChPrimary(false);
+      setChFeatured(false);
       setChDownloadable(false);
       await onDataRefresh();
       flashNotice('ok', `Added channel "${data.channel.name}".`);
@@ -293,19 +314,50 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
-  const handleToggleChannelFlag = async (ch: TVChannel, key: 'isPrimary' | 'isActive') => {
+  const handleToggleChannelFlag = async (
+    ch: TVChannel,
+    key: 'isPrimary' | 'isFeatured' | 'isActive'
+  ) => {
+    const nextVal = !ch[key];
+    setLocalChannels((prev) => prev.map((item) => (item.id === ch.id ? { ...item, [key]: nextVal } : item)));
     try {
       const res = await fetch(`/api/admin/channels/${encodeURIComponent(ch.id)}`, {
         method: 'PUT',
         headers: authHeaders(),
-        body: JSON.stringify({ [key]: !ch[key] }),
+        body: JSON.stringify({ [key]: nextVal }),
       });
       if (!res.ok) {
         flashNotice('err', 'Update failed.');
+        setLocalChannels(channels);
+        return;
+      }
+      await onDataRefresh();
+      if (key === 'isFeatured') {
+        flashNotice('ok', nextVal ? `Marked "${ch.name}" as Featured.` : `Removed "${ch.name}" from Featured.`);
+      }
+    } catch {
+      setLocalChannels(channels);
+      flashNotice('err', 'Failed to reach server.');
+    }
+  };
+
+  const handleToggleSiteFlag = async (site: BdixSite, key: 'isPrimary' | 'isActive') => {
+    const nextVal = !site[key];
+    setLocalSites((prev) => prev.map((item) => (item.id === site.id ? { ...item, [key]: nextVal } : item)));
+    try {
+      const res = await fetch(`/api/admin/sites/${encodeURIComponent(site.id)}`, {
+        method: 'PUT',
+        headers: authHeaders(),
+        body: JSON.stringify({ [key]: nextVal }),
+      });
+      if (!res.ok) {
+        flashNotice('err', 'Site update failed.');
+        setLocalSites(sites);
         return;
       }
       await onDataRefresh();
     } catch {
+      setLocalSites(sites);
       flashNotice('err', 'Failed to reach server.');
     }
   };
@@ -417,54 +469,88 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
-  const handleReorderChannels = async (fromId: string, toId: string) => {
-    if (fromId === toId) return;
-    const list = [...channels];
-    const fromIdx = list.findIndex((c) => c.id === fromId);
-    const toIdx = list.findIndex((c) => c.id === toId);
-    if (fromIdx === -1 || toIdx === -1) return;
-    const [moved] = list.splice(fromIdx, 1);
-    list.splice(toIdx, 0, moved);
+  const persistChannelOrder = async (nextList: TVChannel[]) => {
+    const stamped = nextList.map((ch, i) => ({ ...ch, order: i + 1 }));
+    setLocalChannels(stamped);
     try {
       const res = await fetch('/api/admin/channels/reorder', {
         method: 'PUT',
         headers: authHeaders(),
-        body: JSON.stringify({ orderedIds: list.map((c) => c.id) }),
+        body: JSON.stringify({ orderedIds: stamped.map((c) => c.id) }),
       });
       if (!res.ok) {
-        flashNotice('err', 'Could not save channel order.');
+        flashNotice('err', 'Could not save channel priority.');
         return;
       }
       await onDataRefresh();
-      flashNotice('ok', 'Channel order updated.');
+      flashNotice('ok', 'Channel priority saved.');
     } catch {
       flashNotice('err', 'Network error reordering channels.');
     }
   };
 
+  const handleReorderChannels = async (fromId: string, toId: string) => {
+    if (fromId === toId) return;
+    const list = [...localChannels];
+    const fromIdx = list.findIndex((c) => c.id === fromId);
+    const toIdx = list.findIndex((c) => c.id === toId);
+    if (fromIdx === -1 || toIdx === -1) return;
+    const [moved] = list.splice(fromIdx, 1);
+    list.splice(toIdx, 0, moved);
+    await persistChannelOrder(list);
+  };
+
+  const handleMoveChannel = async (id: string, target: 'up' | 'down' | 'top') => {
+    const list = [...localChannels];
+    const idx = list.findIndex((c) => c.id === id);
+    if (idx === -1) return;
+    const toIdx = target === 'top' ? 0 : target === 'up' ? Math.max(0, idx - 1) : Math.min(list.length - 1, idx + 1);
+    if (toIdx === idx) return;
+    const [moved] = list.splice(idx, 1);
+    list.splice(toIdx, 0, moved);
+    await persistChannelOrder(list);
+  };
+
+  const persistSiteOrder = async (nextList: BdixSite[]) => {
+    const stamped = nextList.map((s, i) => ({ ...s, order: i + 1 }));
+    setLocalSites(stamped);
+    try {
+      const res = await fetch('/api/admin/sites/reorder', {
+        method: 'PUT',
+        headers: authHeaders(),
+        body: JSON.stringify({ orderedIds: stamped.map((s) => s.id) }),
+      });
+      if (!res.ok) {
+        flashNotice('err', 'Could not save site priority.');
+        return;
+      }
+      await onDataRefresh();
+      flashNotice('ok', 'Site priority saved.');
+    } catch {
+      flashNotice('err', 'Network error reordering sites.');
+    }
+  };
+
   const handleReorderSites = async (fromId: string, toId: string) => {
     if (fromId === toId) return;
-    const list = [...sites];
+    const list = [...localSites];
     const fromIdx = list.findIndex((s) => s.id === fromId);
     const toIdx = list.findIndex((s) => s.id === toId);
     if (fromIdx === -1 || toIdx === -1) return;
     const [moved] = list.splice(fromIdx, 1);
     list.splice(toIdx, 0, moved);
-    try {
-      const res = await fetch('/api/admin/sites/reorder', {
-        method: 'PUT',
-        headers: authHeaders(),
-        body: JSON.stringify({ orderedIds: list.map((s) => s.id) }),
-      });
-      if (!res.ok) {
-        flashNotice('err', 'Could not save site order.');
-        return;
-      }
-      await onDataRefresh();
-      flashNotice('ok', 'FTP site order updated.');
-    } catch {
-      flashNotice('err', 'Network error reordering sites.');
-    }
+    await persistSiteOrder(list);
+  };
+
+  const handleMoveSite = async (id: string, target: 'up' | 'down' | 'top') => {
+    const list = [...localSites];
+    const idx = list.findIndex((s) => s.id === id);
+    if (idx === -1) return;
+    const toIdx = target === 'top' ? 0 : target === 'up' ? Math.max(0, idx - 1) : Math.min(list.length - 1, idx + 1);
+    if (toIdx === idx) return;
+    const [moved] = list.splice(idx, 1);
+    list.splice(toIdx, 0, moved);
+    await persistSiteOrder(list);
   };
 
   const handleSaveApkAndSettings = async (e: React.FormEvent) => {
@@ -717,7 +803,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-4 text-xs text-slate-300">
+              <div className="flex flex-wrap items-center gap-4 text-xs text-slate-300">
+                <label className="inline-flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={chFeatured}
+                    onChange={(e) => setChFeatured(e.target.checked)}
+                    className="accent-[#F97316]"
+                  />
+                  Mark as Featured
+                </label>
                 <label className="inline-flex items-center gap-2 cursor-pointer">
                   <input
                     type="checkbox"
@@ -747,89 +842,202 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             </div>
           </form>
 
+          {/* Filter & Search Bar for Drag-and-Drop Channel Priority */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+              {(
+                [
+                  { id: 'all', label: `All (${localChannels.length})` },
+                  { id: 'featured', label: `Featured (${localChannels.filter((c) => c.isFeatured).length})` },
+                  { id: 'primary', label: `Primary (${localChannels.filter((c) => c.isPrimary).length})` },
+                  { id: 'hidden', label: `Hidden (${localChannels.filter((c) => !c.isActive).length})` },
+                ] as const
+              ).map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => setChFilter(f.id)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
+                    chFilter === f.id
+                      ? 'bg-[#F97316] text-white'
+                      : 'bg-[#141922] text-slate-300 hover:text-white'
+                  }`}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+            <div className="relative sm:w-60">
+              <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={chSearch}
+                onChange={(e) => setChSearch(e.target.value)}
+                placeholder="Filter channels..."
+                className="w-full pl-8 pr-3 py-1.5 rounded-lg bg-[#090B0E] border border-white/12 text-xs text-white placeholder:text-slate-500 focus:border-[#F97316] focus:outline-none"
+              />
+            </div>
+          </div>
+
+          <p className="text-[11px] text-slate-400">
+            Drag rows by the handle (or use Top / Up / Down on mobile) to set channel priority. Star any channel to feature it first.
+          </p>
+
           <div className="rounded-2xl bg-[#11151B] border border-white/10 overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead className="border-b border-white/10 text-slate-400">
                 <tr>
-                  <th className="py-3 px-4 font-medium">#</th>
+                  <th className="py-3 px-4 font-medium">Priority / #</th>
                   <th className="py-3 px-4 font-medium">Channel</th>
                   <th className="py-3 px-4 font-medium">Category</th>
-                  <th className="py-3 px-4 font-medium">Type</th>
                   <th className="py-3 px-4 font-medium">URL</th>
                   <th className="py-3 px-4 font-medium text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-white/6">
-                {channels.map((ch) => (
-                  <tr
-                    key={ch.id}
-                    draggable
-                    onDragStart={() => setDragChId(ch.id)}
-                    onDragOver={(e) => {
-                      e.preventDefault();
-                      if (dragOverChId !== ch.id) setDragOverChId(ch.id);
-                    }}
-                    onDrop={(e) => {
-                      e.preventDefault();
-                      if (dragChId) void handleReorderChannels(dragChId, ch.id);
-                      setDragChId(null);
-                      setDragOverChId(null);
-                    }}
-                    onDragEnd={() => {
-                      setDragChId(null);
-                      setDragOverChId(null);
-                    }}
-                    className={`transition-colors ${
-                      dragOverChId === ch.id
-                        ? 'bg-[#F97316]/15'
-                        : dragChId === ch.id
-                          ? 'opacity-50'
-                          : 'hover:bg-white/[0.03]'
-                    }`}
-                  >
-                    <td className="py-2.5 px-4 font-mono text-slate-400 tabular-nums whitespace-nowrap">
-                      <span
-                        className="inline-flex items-center gap-1.5 cursor-grab active:cursor-grabbing"
-                        title="Drag to reorder"
+                {localChannels
+                  .filter((ch) => {
+                    if (chFilter === 'featured' && !ch.isFeatured) return false;
+                    if (chFilter === 'primary' && !ch.isPrimary) return false;
+                    if (chFilter === 'hidden' && ch.isActive) return false;
+                    const q = chSearch.trim().toLowerCase();
+                    if (!q) return true;
+                    return (
+                      ch.name.toLowerCase().includes(q) ||
+                      ch.category.toLowerCase().includes(q) ||
+                      String(ch.number).includes(q)
+                    );
+                  })
+                  .map((ch) => {
+                    const realIdx = localChannels.findIndex((x) => x.id === ch.id);
+                    return (
+                      <tr
+                        key={ch.id}
+                        draggable
+                        onDragStart={() => setDragChId(ch.id)}
+                        onDragOver={(e) => {
+                          e.preventDefault();
+                          if (dragOverChId !== ch.id) setDragOverChId(ch.id);
+                        }}
+                        onDrop={(e) => {
+                          e.preventDefault();
+                          if (dragChId) void handleReorderChannels(dragChId, ch.id);
+                          setDragChId(null);
+                          setDragOverChId(null);
+                        }}
+                        onDragEnd={() => {
+                          setDragChId(null);
+                          setDragOverChId(null);
+                        }}
+                        className={`transition-colors ${
+                          dragOverChId === ch.id
+                            ? 'bg-[#F97316]/18'
+                            : dragChId === ch.id
+                              ? 'opacity-45'
+                              : !ch.isActive
+                                ? 'opacity-55 hover:bg-white/[0.03]'
+                                : 'hover:bg-white/[0.03]'
+                        }`}
                       >
-                        <GripVertical className="w-3.5 h-3.5 text-slate-600" />
-                        {ch.number}
-                      </span>
-                    </td>
-                    <td className="py-2.5 px-4 text-white font-medium whitespace-nowrap">
-                      {ch.name}
-                      {ch.isPrimary && (
-                        <span className="ml-2 text-[11px] text-[#F97316]">Primary</span>
-                      )}
-                    </td>
-                    <td className="py-2.5 px-4 text-slate-300">{ch.category}</td>
-                    <td className="py-2.5 px-4 text-slate-400 font-mono">{ch.kind}</td>
-                    <td className="py-2.5 px-4 text-slate-400 font-mono max-w-[220px] truncate">
-                      {ch.streamUrl}
-                    </td>
-                    <td className="py-2.5 px-4 text-right whitespace-nowrap space-x-2">
-                      <button
-                        onClick={() => handleToggleChannelFlag(ch, 'isPrimary')}
-                        className="text-slate-300 hover:text-[#F97316] transition-colors"
-                      >
-                        {ch.isPrimary ? 'Unpin' : 'Pin'}
-                      </button>
-                      <button
-                        onClick={() => handleToggleChannelFlag(ch, 'isActive')}
-                        className="text-slate-300 hover:text-white transition-colors"
-                      >
-                        {ch.isActive ? 'Hide' : 'Show'}
-                      </button>
-                      <button
-                        onClick={() => handleDeleteChannel(ch.id, ch.name)}
-                        aria-label={`Delete ${ch.name}`}
-                        className="inline-flex p-1 text-rose-400 hover:text-rose-300 align-middle"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </td>
-                  </tr>
-                ))}
+                        <td className="py-2.5 px-4 font-mono text-slate-400 tabular-nums whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1.5">
+                            <span
+                              className="inline-flex items-center gap-1 cursor-grab active:cursor-grabbing"
+                              title="Drag to set priority"
+                            >
+                              <GripVertical className="w-3.5 h-3.5 text-slate-500" />
+                              <span className="text-[11px] text-slate-500">#{realIdx + 1}</span>
+                            </span>
+                            <span className="text-slate-600">·</span>
+                            <span>{ch.number}</span>
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-4 text-white font-medium whitespace-nowrap">
+                          {ch.name}
+                          {ch.isFeatured && (
+                            <span className="ml-2 text-[10px] font-semibold uppercase text-amber-300">
+                              Featured
+                            </span>
+                          )}
+                          {ch.isPrimary && (
+                            <span className="ml-2 text-[10px] font-semibold uppercase text-[#F97316]">
+                              Primary
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-4 text-slate-300">{ch.category}</td>
+                        <td className="py-2.5 px-4 text-slate-400 font-mono max-w-[200px] truncate">
+                          {ch.streamUrl}
+                        </td>
+                        <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => void handleToggleChannelFlag(ch, 'isFeatured')}
+                              title={ch.isFeatured ? 'Remove from Featured' : 'Mark as Featured'}
+                              aria-label={ch.isFeatured ? 'Remove from Featured' : 'Mark as Featured'}
+                              className={`p-1.5 rounded-lg transition-colors ${
+                                ch.isFeatured
+                                  ? 'bg-amber-400/20 text-amber-300'
+                                  : 'text-slate-500 hover:text-amber-300 hover:bg-white/6'
+                              }`}
+                            >
+                              <Star className={`w-3.5 h-3.5 ${ch.isFeatured ? 'fill-current' : ''}`} />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleMoveChannel(ch.id, 'top')}
+                              disabled={realIdx === 0}
+                              title="Move to top"
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/6 disabled:opacity-25"
+                            >
+                              <ChevronsUp className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleMoveChannel(ch.id, 'up')}
+                              disabled={realIdx === 0}
+                              title="Move up"
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/6 disabled:opacity-25"
+                            >
+                              <ArrowUp className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleMoveChannel(ch.id, 'down')}
+                              disabled={realIdx === localChannels.length - 1}
+                              title="Move down"
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/6 disabled:opacity-25"
+                            >
+                              <ArrowDown className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleToggleChannelFlag(ch, 'isPrimary')}
+                              className="px-2 py-1 rounded-lg text-[11px] text-slate-300 hover:text-[#F97316] hover:bg-white/6 transition-colors"
+                            >
+                              {ch.isPrimary ? 'Unpin' : 'Pin'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleToggleChannelFlag(ch, 'isActive')}
+                              className="px-2 py-1 rounded-lg text-[11px] text-slate-300 hover:text-white hover:bg-white/6 transition-colors"
+                            >
+                              {ch.isActive ? 'Hide' : 'Show'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleDeleteChannel(ch.id, ch.name)}
+                              aria-label={`Delete ${ch.name}`}
+                              className="p-1.5 rounded-lg text-rose-400 hover:text-rose-300 hover:bg-white/6"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
               </tbody>
             </table>
           </div>
@@ -937,73 +1145,151 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             </div>
           </form>
 
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <p className="text-[11px] text-slate-400">
+              Drag rows (or use Top / Up / Down) to prioritize which FTP & media portals appear first.
+            </p>
+            <div className="relative sm:w-60">
+              <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={siteSearch}
+                onChange={(e) => setSiteSearch(e.target.value)}
+                placeholder="Filter sites..."
+                className="w-full pl-8 pr-3 py-1.5 rounded-lg bg-[#090B0E] border border-white/12 text-xs text-white placeholder:text-slate-500 focus:border-[#F97316] focus:outline-none"
+              />
+            </div>
+          </div>
+
           <div className="rounded-2xl bg-[#11151B] border border-white/10 overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead className="border-b border-white/10 text-slate-400">
                 <tr>
-                  <th className="py-3 px-4 font-medium">Name</th>
+                  <th className="py-3 px-4 font-medium">Priority / Name</th>
                   <th className="py-3 px-4 font-medium">Category</th>
                   <th className="py-3 px-4 font-medium">ISP</th>
                   <th className="py-3 px-4 font-medium">URL</th>
-                  <th className="py-3 px-4 font-medium text-right">Action</th>
+                  <th className="py-3 px-4 font-medium text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-white/6">
-                {sites.map((site) => (
-                  <tr
-                    key={site.id}
-                    draggable
-                    onDragStart={() => setDragSiteId(site.id)}
-                    onDragOver={(e) => {
-                      e.preventDefault();
-                      if (dragOverSiteId !== site.id) setDragOverSiteId(site.id);
-                    }}
-                    onDrop={(e) => {
-                      e.preventDefault();
-                      if (dragSiteId) void handleReorderSites(dragSiteId, site.id);
-                      setDragSiteId(null);
-                      setDragOverSiteId(null);
-                    }}
-                    onDragEnd={() => {
-                      setDragSiteId(null);
-                      setDragOverSiteId(null);
-                    }}
-                    className={`transition-colors ${
-                      dragOverSiteId === site.id
-                        ? 'bg-[#F97316]/15'
-                        : dragSiteId === site.id
-                          ? 'opacity-50'
-                          : 'hover:bg-white/[0.03]'
-                    }`}
-                  >
-                    <td className="py-2.5 px-4 text-white font-medium whitespace-nowrap">
-                      <span
-                        className="inline-flex items-center gap-1.5 cursor-grab active:cursor-grabbing"
-                        title="Drag to reorder"
+                {localSites
+                  .filter((site) => {
+                    const q = siteSearch.trim().toLowerCase();
+                    if (!q) return true;
+                    return (
+                      site.name.toLowerCase().includes(q) ||
+                      site.category.toLowerCase().includes(q) ||
+                      site.isp.toLowerCase().includes(q)
+                    );
+                  })
+                  .map((site) => {
+                    const realIdx = localSites.findIndex((x) => x.id === site.id);
+                    return (
+                      <tr
+                        key={site.id}
+                        draggable
+                        onDragStart={() => setDragSiteId(site.id)}
+                        onDragOver={(e) => {
+                          e.preventDefault();
+                          if (dragOverSiteId !== site.id) setDragOverSiteId(site.id);
+                        }}
+                        onDrop={(e) => {
+                          e.preventDefault();
+                          if (dragSiteId) void handleReorderSites(dragSiteId, site.id);
+                          setDragSiteId(null);
+                          setDragOverSiteId(null);
+                        }}
+                        onDragEnd={() => {
+                          setDragSiteId(null);
+                          setDragOverSiteId(null);
+                        }}
+                        className={`transition-colors ${
+                          dragOverSiteId === site.id
+                            ? 'bg-[#F97316]/18'
+                            : dragSiteId === site.id
+                              ? 'opacity-45'
+                              : !site.isActive
+                                ? 'opacity-55 hover:bg-white/[0.03]'
+                                : 'hover:bg-white/[0.03]'
+                        }`}
                       >
-                        <GripVertical className="w-3.5 h-3.5 text-slate-600" />
-                        {site.name}
-                      </span>
-                      {site.isPrimary && (
-                        <span className="ml-2 text-[11px] text-[#F97316]">Primary</span>
-                      )}
-                    </td>
-                    <td className="py-2.5 px-4 text-slate-300">{site.category}</td>
-                    <td className="py-2.5 px-4 text-slate-400">{site.isp}</td>
-                    <td className="py-2.5 px-4 text-slate-400 font-mono max-w-[240px] truncate">
-                      {site.url}
-                    </td>
-                    <td className="py-2.5 px-4 text-right">
-                      <button
-                        onClick={() => handleDeleteSite(site.id, site.name)}
-                        aria-label={`Delete ${site.name}`}
-                        className="inline-flex p-1 text-rose-400 hover:text-rose-300"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </td>
-                  </tr>
-                ))}
+                        <td className="py-2.5 px-4 text-white font-medium whitespace-nowrap">
+                          <span
+                            className="inline-flex items-center gap-1.5 cursor-grab active:cursor-grabbing"
+                            title="Drag to set priority"
+                          >
+                            <GripVertical className="w-3.5 h-3.5 text-slate-500" />
+                            <span className="font-mono text-[11px] text-slate-500">#{realIdx + 1}</span>
+                            <span>{site.name}</span>
+                          </span>
+                          {site.isPrimary && (
+                            <span className="ml-2 text-[10px] font-semibold uppercase text-[#F97316]">
+                              Primary
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-4 text-slate-300">{site.category}</td>
+                        <td className="py-2.5 px-4 text-slate-400">{site.isp}</td>
+                        <td className="py-2.5 px-4 text-slate-400 font-mono max-w-[200px] truncate">
+                          {site.url}
+                        </td>
+                        <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => void handleMoveSite(site.id, 'top')}
+                              disabled={realIdx === 0}
+                              title="Move to top"
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/6 disabled:opacity-25"
+                            >
+                              <ChevronsUp className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleMoveSite(site.id, 'up')}
+                              disabled={realIdx === 0}
+                              title="Move up"
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/6 disabled:opacity-25"
+                            >
+                              <ArrowUp className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleMoveSite(site.id, 'down')}
+                              disabled={realIdx === localSites.length - 1}
+                              title="Move down"
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/6 disabled:opacity-25"
+                            >
+                              <ArrowDown className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleToggleSiteFlag(site, 'isPrimary')}
+                              className="px-2 py-1 rounded-lg text-[11px] text-slate-300 hover:text-[#F97316] hover:bg-white/6 transition-colors"
+                            >
+                              {site.isPrimary ? 'Unpin' : 'Pin'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleToggleSiteFlag(site, 'isActive')}
+                              className="px-2 py-1 rounded-lg text-[11px] text-slate-300 hover:text-white hover:bg-white/6 transition-colors"
+                            >
+                              {site.isActive ? 'Hide' : 'Show'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleDeleteSite(site.id, site.name)}
+                              aria-label={`Delete ${site.name}`}
+                              className="p-1.5 rounded-lg text-rose-400 hover:text-rose-300 hover:bg-white/6"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
               </tbody>
             </table>
           </div>

@@ -171,23 +171,33 @@ export function sortChannelsSmart(
       const ra = statusRank(rA);
       const rb = statusRank(rB);
       if (ra !== rb) return ra - rb;
+      // Admin-featured and pinned channels lead within each health tier
+      if (Boolean(a.isFeatured) !== Boolean(b.isFeatured)) return a.isFeatured ? -1 : 1;
+      if (Boolean(a.isPrimary) !== Boolean(b.isPrimary)) return a.isPrimary ? -1 : 1;
       // Always keep user's primary STC Flussonic (stctvbd.com) channels ahead of external backups
       const stcA = isStcChannel(a);
       const stcB = isStcChannel(b);
       if (stcA !== stcB) return stcA ? -1 : 1;
-      // Within same health tier, higher uptime first, then lowest real segment latency
+      // Respect explicit admin drag-and-drop priority order when set
+      const oa = a.order;
+      const ob = b.order;
+      if (oa !== undefined && ob !== undefined && oa !== ob) return oa - ob;
+      // Otherwise higher uptime first, then lowest real segment latency
       const ua = rA?.uptimePct ?? 0;
       const ub = rB?.uptimePct ?? 0;
       if (ra <= 1 && ua !== ub) return ub - ua;
-      if (Boolean(a.isPrimary) !== Boolean(b.isPrimary)) return a.isPrimary ? -1 : 1;
       const la = rA?.latencyMs ?? 99999;
       const lb = rB?.latencyMs ?? 99999;
       if (ra <= 2 && la !== lb) return la - lb;
     } else {
+      if (Boolean(a.isFeatured) !== Boolean(b.isFeatured)) return a.isFeatured ? -1 : 1;
+      if (Boolean(a.isPrimary) !== Boolean(b.isPrimary)) return a.isPrimary ? -1 : 1;
+      const oa = a.order;
+      const ob = b.order;
+      if (oa !== undefined && ob !== undefined && oa !== ob) return oa - ob;
       const stcA = isStcChannel(a);
       const stcB = isStcChannel(b);
       if (stcA !== stcB) return stcA ? -1 : 1;
-      if (Boolean(a.isPrimary) !== Boolean(b.isPrimary)) return a.isPrimary ? -1 : 1;
     }
     return a.number - b.number;
   });
@@ -204,11 +214,17 @@ export function sortSitesSmart(
       const rb = statusRank(reachability[b.url]);
       if (ra !== rb) return ra - rb;
       if (Boolean(a.isPrimary) !== Boolean(b.isPrimary)) return a.isPrimary ? -1 : 1;
+      const oa = a.order;
+      const ob = b.order;
+      if (oa !== undefined && ob !== undefined && oa !== ob) return oa - ob;
       const la = reachability[a.url]?.latencyMs ?? 99999;
       const lb = reachability[b.url]?.latencyMs ?? 99999;
       if (ra <= 1 && la !== lb) return la - lb;
-    } else if (Boolean(a.isPrimary) !== Boolean(b.isPrimary)) {
-      return a.isPrimary ? -1 : 1;
+    } else {
+      if (Boolean(a.isPrimary) !== Boolean(b.isPrimary)) return a.isPrimary ? -1 : 1;
+      const oa = a.order;
+      const ob = b.order;
+      if (oa !== undefined && ob !== undefined && oa !== ob) return oa - ob;
     }
     return (a.order ?? 999) - (b.order ?? 999);
   });

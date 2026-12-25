@@ -3,7 +3,7 @@ import React, { useState } from 'react';
 import { usePWAInstall } from '../hooks/usePWAInstall.ts';
 
 interface PWAInstallButtonProps {
-  variant?: 'banner' | 'compact';
+  variant?: 'banner' | 'compact' | 'inline';
 }
 
 const DISMISS_KEY = 'fanta-install-banner-dismissed';
@@ -63,6 +63,22 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'c
             </button>
           </div>
         </div>
+      ) : variant === 'inline' ? (
+        <button
+          type="button"
+          onClick={handleClick}
+          title="Install App — Add to Home Screen"
+          aria-label="Install App — Add to Home Screen"
+          className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-lg bg-[#F97316]/15 hover:bg-[#F97316]/25 border border-[#F97316]/40 text-xs font-medium text-[#FDBA74] transition-colors whitespace-nowrap shrink-0 active:scale-95"
+        >
+          {isInstallable ? (
+            <Download className="w-3.5 h-3.5 shrink-0" />
+          ) : (
+            <Smartphone className="w-3.5 h-3.5 shrink-0" />
+          )}
+          <span className="hidden sm:inline">Add to Home</span>
+          <span className="sm:hidden">Install</span>
+        </button>
       ) : (
         <button
           type="button"

@@ -16,7 +16,6 @@ import type {
   TVChannel,
 } from '../types.ts';
 import { FanTaPlayer } from './FanTaPlayer.tsx';
-import { PWAInstallButton } from './PWAInstallButton.tsx';
 import { ServerContentShowcase } from './ServerContentShowcase.tsx';
 
 interface LiveTvViewProps {
@@ -289,8 +288,11 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
               /(azan|quran|iqraa|madani|peace tv|makkah|islamic)/i.test(c.name),
             2
           );
+    const adminFeaturedIds = uniqueActiveChannels.filter((c) => c.isFeatured).map((c) => c.id);
     const idSet = new Set(
-      [...sports, ...indian, ...kids, ...documentary, ...islamic].map((c) => c.id)
+      [...adminFeaturedIds, ...sports, ...indian, ...kids, ...documentary, ...islamic].map((x) =>
+        typeof x === 'string' ? x : x.id
+      )
     );
     return {
       sports,
@@ -384,11 +386,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
 
     switch (section.type) {
       case 'hero':
-        return (
-          <section key={section.id} className="flex justify-center pt-0.5 sm:pt-1">
-            <PWAInstallButton variant="banner" />
-          </section>
-        );
+        return null;
 
       case 'player':
         return (
