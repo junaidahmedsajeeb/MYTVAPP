@@ -48,6 +48,7 @@ interface FanTaPlayerProps {
   onStreamErrorReport?: (url: string) => void;
   onStreamLatencyReport?: (url: string, latencyMs: number) => void;
   onAutoNextOffline?: (failedChannelId: string) => void;
+  isSuspended?: boolean;
 }
 
 const ZOOM_OPTIONS: { id: ZoomMode; label: string }[] = [
@@ -84,6 +85,7 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
   onStreamErrorReport,
   onStreamLatencyReport,
   onAutoNextOffline,
+  isSuspended = false,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const viewportRef = useRef<HTMLDivElement | null>(null);
@@ -144,6 +146,22 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
   );
   const [relayReason, setRelayReason] = useState<string | null>(null);
   const [useNativeControls, setUseNativeControls] = useState(false);
+  const [isScrolledMobile, setIsScrolledMobile] = useState(false);
+  const wasPlayingBeforeSuspendRef = useRef(false);
+
+  // Collapse inline metadata row on small phones while scrolling down so movies/channels get more room
+  useEffect(() => {
+    if (mode !== 'inline') {
+      setIsScrolledMobile(false);
+      return;
+    }
+    const onScroll = () => {
+      setIsScrolledMobile(window.scrollY > 110);
+    };
+    onScroll();
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, [mode]);
 
   const activeUrl =
     channel && usedBackup && channel.backupUrl && isSafeHttpUrl(channel.backupUrl)
@@ -151,6 +169,22 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
       : channel?.streamUrl || '';
 
   const isEmbed = channel?.kind === 'embed';
+
+  // Auto-pause Live TV audio whenever an inside-app portal/movie modal opens
+  useEffect(() => {
+    const v = videoRef.current;
+    if (!v || isEmbed) return;
+    if (isSuspended) {
+      wasPlayingBeforeSuspendRef.current = !v.paused;
+      v.pause();
+      setIsPlaying(false);
+    } else if (wasPlayingBeforeSuspendRef.current) {
+      wasPlayingBeforeSuspendRef.current = false;
+      v.play()
+        .then(() => setIsPlaying(true))
+        .catch(() => {});
+    }
+  }, [isSuspended, isEmbed]);
   const safeActiveUrl = isSafeHttpUrl(activeUrl) ? activeUrl : '';
   const isHttpsPage = typeof window !== 'undefined' && window.location.protocol === 'https:';
   // On HTTP origins (like http://172.10.10.30:3000), try DIRECT playback first (zero proxy latency!)
@@ -1464,15 +1498,21 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
         )}
       </div>
 
-      {/* Inline Metadata & Quick Action Bar */}
+      {/* Inline Metadata & Quick Action Bar (collapses cleanly on phones while scrolled down) */}
       {!isMini && !isExpanded && (
-        <div className="flex flex-wrap items-center justify-between gap-2.5 sm:gap-4 px-3 py-2.5 sm:px-5 sm:py-3.5 bg-[#11151B] border-t border-white/8">
+        <div
+          className={`flex flex-wrap items-center justify-between gap-2 sm:gap-4 px-2.5 sm:px-5 bg-[#11151B] border-t border-white/8 transition-all duration-200 overflow-hidden ${
+            isScrolledMobile
+              ? 'max-h-0 py-0 opacity-0 border-t-0 sm:max-h-none sm:py-3.5 sm:opacity-100 sm:border-t'
+              : 'max-h-40 py-2 sm:py-3.5 opacity-100'
+          }`}
+        >
           <div className="min-w-0 space-y-0.5">
-            <div className="flex items-center gap-2.5">
-              <span className="font-mono text-xs font-medium text-[#F97316] tabular-nums shrink-0">
+            <div className="flex items-center gap-2">
+              <span className="font-mono text-[11px] sm:text-xs font-medium text-[#F97316] tabular-nums shrink-0">
                 CH {String(channel.number).padStart(2, '0')}
               </span>
-              <h2 className="font-display text-base sm:text-lg font-semibold text-white truncate">
+              <h2 className="font-display text-sm sm:text-lg font-semibold text-white truncate">
                 {channel.name}
               </h2>
             </div>

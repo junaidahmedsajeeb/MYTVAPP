@@ -31,6 +31,7 @@ export const PortalViewerModal: React.FC<PortalViewerModalProps> = ({
   const [reloadTick, setReloadTick] = useState(0);
   const [copied, setCopied] = useState(false);
   const [frameLoading, setFrameLoading] = useState(true);
+  const [showCodecTip, setShowCodecTip] = useState(true);
 
   useEffect(() => {
     if (!site) {
@@ -40,6 +41,7 @@ export const PortalViewerModal: React.FC<PortalViewerModalProps> = ({
     const startUrl = initialUrl && isSafeHttpUrl(initialUrl) ? initialUrl : site.url;
     setActiveUrl(startUrl);
     setFrameLoading(true);
+    setShowCodecTip(true);
   }, [site?.id, initialUrl, site?.url]);
 
   useEffect(() => {
@@ -85,15 +87,15 @@ export const PortalViewerModal: React.FC<PortalViewerModalProps> = ({
   return (
     <div className="fixed inset-0 z-[60] flex flex-col bg-[#06080C] fanta-modal-enter">
       {/* Smart Minimal Top Navigation Bar with Always-Visible Home & Back */}
-      <header className="relative flex items-center justify-between gap-2 px-2.5 sm:px-4 h-13 bg-[#0C0F16]/96 backdrop-blur-xl border-b border-white/10 shrink-0">
+      <header className="relative flex items-center justify-between gap-2 px-2.5 sm:px-4 h-12 sm:h-13 bg-[#0C0F16] border-b border-white/10 shrink-0">
         {/* Left: Home + Back + Site Identity */}
-        <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+        <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1">
           <button
             type="button"
             onClick={onGoHome}
             title="Go to FanTa Home"
             aria-label="Go to FanTa Home"
-            className="inline-flex items-center gap-1.5 h-9 px-2.5 sm:px-3 rounded-lg bg-[#F97316] hover:bg-[#EA580C] text-white text-xs font-semibold transition-colors shrink-0 active:scale-95"
+            className="inline-flex items-center gap-1.5 h-8 sm:h-9 px-2.5 sm:px-3 rounded-lg bg-[#F97316] hover:bg-[#EA580C] text-white text-xs font-semibold transition-colors shrink-0 active:scale-95"
           >
             <Home className="w-3.5 h-3.5" />
             <span>Home</span>
@@ -104,14 +106,14 @@ export const PortalViewerModal: React.FC<PortalViewerModalProps> = ({
             onClick={onClose}
             title="Back"
             aria-label="Back"
-            className="inline-flex items-center justify-center h-9 w-9 rounded-lg bg-white/6 hover:bg-white/12 text-slate-200 transition-colors shrink-0 active:scale-95"
+            className="inline-flex items-center justify-center h-8 w-8 sm:h-9 sm:w-9 rounded-lg bg-white/6 hover:bg-white/12 text-slate-200 transition-colors shrink-0 active:scale-95"
           >
             <ArrowLeft className="w-4 h-4" />
           </button>
 
-          <div className="min-w-0 pl-1">
-            <div className="flex items-center gap-2">
-              <span className="font-display text-sm font-semibold text-white truncate max-w-[130px] sm:max-w-[240px]">
+          <div className="min-w-0 pl-0.5 flex-1">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="font-display text-[13px] sm:text-sm font-semibold text-white truncate">
                 {site.name}
               </span>
               {reachability?.status === 'working' && (
@@ -271,16 +273,51 @@ export const PortalViewerModal: React.FC<PortalViewerModalProps> = ({
             </div>
           </div>
         ) : (
-          <iframe
-            key={`${urlToOpen}-${reloadTick}`}
-            src={urlToOpen}
-            title={site.name}
-            onLoad={() => setFrameLoading(false)}
-            className="w-full h-full border-0 bg-white"
-            allow="autoplay; fullscreen; picture-in-picture; encrypted-media"
-            sandbox="allow-scripts allow-same-origin allow-forms allow-downloads allow-popups allow-presentation"
-            referrerPolicy="no-referrer-when-downgrade"
-          />
+          <>
+            {frameLoading && (
+              <div className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 bg-[#080A0F]">
+                <div className="w-7 h-7 rounded-full border-2 border-white/15 border-t-[#F97316] animate-spin" />
+                <p className="text-xs text-slate-400">Opening {site.name}...</p>
+              </div>
+            )}
+            <iframe
+              key={`${urlToOpen}-${reloadTick}`}
+              src={urlToOpen}
+              title={site.name}
+              onLoad={() => setFrameLoading(false)}
+              className={`w-full h-full border-0 bg-[#080A0F] transition-opacity duration-200 ${
+                frameLoading ? 'opacity-0' : 'opacity-100'
+              }`}
+              allow="autoplay; fullscreen; picture-in-picture; encrypted-media"
+              sandbox="allow-scripts allow-same-origin allow-forms allow-downloads allow-popups allow-presentation"
+              referrerPolicy="no-referrer-when-downgrade"
+            />
+            {showCodecTip && isSafe && !frameLoading && (
+              <div className="absolute bottom-3 inset-x-3 sm:inset-x-auto sm:right-4 z-20 flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl bg-[#0D1117]/95 border border-white/12 shadow-xl max-w-md sm:max-w-sm">
+                <p className="text-[11px] text-slate-300 leading-snug">
+                  MKV / codec blocked? Open directly or download for VLC.
+                </p>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <a
+                    href={urlToOpen}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-2.5 py-1 rounded-lg bg-[#F97316] hover:bg-[#EA580C] text-[11px] font-semibold text-white whitespace-nowrap"
+                  >
+                    Open
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => setShowCodecTip(false)}
+                    aria-label="Dismiss tip"
+                    className="p-1 rounded-md text-slate-400 hover:text-white hover:bg-white/10"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            )}
+          </>
         )}
       </div>
     </div>

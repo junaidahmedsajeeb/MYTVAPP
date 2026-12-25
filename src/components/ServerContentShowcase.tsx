@@ -647,17 +647,20 @@ export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
         </div>
       )}
 
-      {/* In-App Content Details & Launch Modal (native bottom-sheet on mobile) */}
+      {/* In-App Content Details & Launch Modal (GPU-smooth scrim, native bottom-sheet on mobile) */}
       {activeCard && (
         <div
-          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/80 backdrop-blur-sm p-0 sm:p-4"
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/84 p-0 sm:p-4"
           onClick={() => setActiveCard(null)}
         >
           <div
-            className="fanta-modal-enter w-full max-w-lg max-h-[90dvh] overflow-y-auto rounded-t-2xl sm:rounded-2xl bg-[#11151D] border border-white/12 shadow-2xl pb-safe"
+            className="fanta-modal-enter w-full max-w-lg max-h-[88dvh] overflow-y-auto overscroll-contain rounded-t-2xl sm:rounded-2xl bg-[#11151D] border border-white/12 shadow-2xl pb-safe"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="relative h-56 sm:h-64 bg-[#0B0E14] overflow-hidden">
+            <div className="sm:hidden flex justify-center pt-2 pb-1 bg-[#0B0E14]" aria-hidden="true">
+              <span className="w-10 h-1 rounded-full bg-white/25" />
+            </div>
+            <div className="relative h-52 sm:h-64 bg-[#0B0E14] overflow-hidden">
               {isValidPosterSrc(activeCard.posterUrl) && (
                 <img
                   src={getPosterCandidates(activeCard.posterUrl)[0]}

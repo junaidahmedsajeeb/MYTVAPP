@@ -351,6 +351,16 @@ export default function App() {
     }
   }, []);
 
+  // Lock background page scroll while inside-app portal viewer is open
+  useEffect(() => {
+    if (!openPortal) return;
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prev;
+    };
+  }, [openPortal]);
+
   const { digitsBuffer } = useTvRemote({
     enabled: tvMode,
     onNextChannel: handleNextChannel,
@@ -433,7 +443,7 @@ export default function App() {
       )}
 
       {/* Ultra-Compact Dynamic Header for Phone, Tablet, Laptop, Desktop & Smart TV */}
-      <header className="sticky top-0 z-30 h-12 sm:h-13 lg:h-14 bg-[#080A0F]/92 backdrop-blur-xl border-b border-white/8">
+      <header className="sticky top-0 z-30 h-12 sm:h-13 lg:h-14 bg-[#080A0F]/97 border-b border-white/8">
         <div className="max-w-[1440px] mx-auto h-full px-3 sm:px-5 lg:px-8 flex items-center justify-between gap-3 sm:gap-6">
           {/* Zone 1: Compact Brand Wordmark */}
           <button
@@ -543,6 +553,7 @@ export default function App() {
             onAutoNextOffline={handleAutoNextOffline}
             settings={settings}
             featured={featured}
+            isPlayerSuspended={Boolean(openPortal)}
           />
         )}
 
@@ -608,6 +619,7 @@ export default function App() {
           onStreamErrorReport={handleStreamErrorReport}
           onStreamLatencyReport={handleStreamLatencyReport}
           onAutoNextOffline={handleAutoNextOffline}
+          isSuspended={Boolean(openPortal)}
         />
       )}
 
@@ -669,7 +681,7 @@ export default function App() {
       {activeTab !== 'admin' && (
         <nav
           aria-label="Primary navigation"
-          className="sm:hidden fixed bottom-0 inset-x-0 z-40 min-h-[58px] pb-safe bg-[#090C12]/96 backdrop-blur-xl border-t border-white/10 grid items-stretch"
+          className="sm:hidden fixed bottom-0 inset-x-0 z-40 min-h-[58px] pb-safe bg-[#090C12]/98 border-t border-white/10 grid items-stretch"
           style={{ gridTemplateColumns: `repeat(${navItems.length}, minmax(0, 1fr))` }}
         >
           {navItems.map((item) => {

@@ -41,6 +41,7 @@ interface LiveTvViewProps {
   onAutoNextOffline?: (failedChannelId: string) => void;
   settings: AppSettings;
   featured?: FeaturedLineup | null;
+  isPlayerSuspended?: boolean;
 }
 
 function isSafeExternalUrl(raw?: string): boolean {
@@ -238,6 +239,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
   onAutoNextOffline,
   settings,
   featured,
+  isPlayerSuspended = false,
 }) => {
   const features = { ...DEFAULT_FEATURES, ...(settings.features || {}) };
   const orderedSections = useMemo(() => {
@@ -489,6 +491,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
                   onStreamErrorReport={onStreamErrorReport}
                   onStreamLatencyReport={onStreamLatencyReport}
                   onAutoNextOffline={onAutoNextOffline}
+                  isSuspended={isPlayerSuspended}
                 />
               ) : (
                 <div className="relative aspect-video w-full rounded-none sm:rounded-2xl overflow-hidden bg-[#11151B] border-y sm:border border-white/10">
