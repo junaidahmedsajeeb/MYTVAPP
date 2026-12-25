@@ -96,6 +96,10 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
   const reachabilityStatusRef = useRef(reachability?.status);
   const reachabilityAutoOffRef = useRef(Boolean(reachability?.autoOff));
   const reachabilitySourceRef = useRef(reachability?.source);
+  const onStreamErrorReportRef = useRef(onStreamErrorReport);
+  const onStreamLatencyReportRef = useRef(onStreamLatencyReport);
+  const onAutoNextOfflineRef = useRef(onAutoNextOffline);
+  const showFeedbackRef = useRef<(label: string) => void>(() => {});
   const snapshotSentRef = useRef<Set<string>>(new Set());
   const snapshotTimerRef = useRef<number | null>(null);
   const touchStartRef = useRef<{ x: number; y: number; time: number } | null>(null);
@@ -106,6 +110,12 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
     reachabilityAutoOffRef.current = Boolean(reachability?.autoOff);
     reachabilitySourceRef.current = reachability?.source;
   }, [reachability?.status, reachability?.autoOff, reachability?.source]);
+
+  useEffect(() => {
+    onStreamErrorReportRef.current = onStreamErrorReport;
+    onStreamLatencyReportRef.current = onStreamLatencyReport;
+    onAutoNextOfflineRef.current = onAutoNextOffline;
+  }, [onStreamErrorReport, onStreamLatencyReport, onAutoNextOffline]);
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [isBuffering, setIsBuffering] = useState(false);
@@ -125,6 +135,7 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
   const [iframeKey, setIframeKey] = useState(0);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [relayReason, setRelayReason] = useState<string | null>(null);
+  const [useNativeControls, setUseNativeControls] = useState(false);
 
   const activeUrl =
     channel && usedBackup && channel.backupUrl && isSafeHttpUrl(channel.backupUrl)
@@ -160,6 +171,10 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
       setSwipeFeedback((cur) => (cur === label ? null : cur));
     }, 950);
   }, []);
+
+  useEffect(() => {
+    showFeedbackRef.current = showFeedback;
+  }, [showFeedback]);
 
   // Reset state on channel switch
   useEffect(() => {
@@ -228,9 +243,9 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
       setIsBuffering(false);
       setIsPlaying(false);
       setErrorMsg('Channel is currently offline or unreachable on this network.');
-      if (onAutoNextOffline) {
+      if (onAutoNextOfflineRef.current) {
         autoNextTimerRef.current = window.setTimeout(() => {
-          onAutoNextOffline(channel.id);
+          onAutoNextOfflineRef.current?.(channel.id);
         }, 400);
       }
       return cleanupPlayers;
@@ -271,7 +286,7 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
       if (!video || video.videoWidth <= 0 || video.readyState < 2) return;
       reportedLatencyUrlRef.current = safeActiveUrl;
       const ms = Math.max(1, Math.round(performance.now() - streamLoadStartRef.current));
-      onStreamLatencyReport?.(safeActiveUrl, ms);
+      onStreamLatencyReportRef.current?.(safeActiveUrl, ms);
     };
 
     const onRealPlaybackStarted = () => {
@@ -349,7 +364,7 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
       if (!usedProxy && !needsHttpsProxy) {
         setRelayReason(reason || 'Direct blocked (CORS/network)');
         setUsedProxy(true);
-        showFeedback('Direct blocked — trying server relay');
+        showFeedbackRef.current('Direct blocked — trying server relay');
         return;
       }
       if (
@@ -360,27 +375,27 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
       ) {
         setUsedBackup(true);
         setUsedProxy(false);
-        showFeedback('Switched to backup stream');
+        showFeedbackRef.current('Switched to backup stream');
         return;
       }
       setIsBuffering(false);
       setIsPlaying(false);
       setErrorMsg(reason);
-      onStreamErrorReport?.(safeActiveUrl);
-      if (onAutoNextOffline) {
-        showFeedback('Offline — switching to next healthy channel');
+      onStreamErrorReportRef.current?.(safeActiveUrl);
+      if (onAutoNextOfflineRef.current) {
+        showFeedbackRef.current('Offline — switching to next healthy channel');
         autoNextTimerRef.current = window.setTimeout(() => {
-          onAutoNextOffline(channel.id);
-        }, 650);
+          onAutoNextOfflineRef.current?.(channel.id);
+        }, 850);
       }
     };
 
-    // Smooth stall guard: if no real video frame starts playing within 8.5s, treat as offline & auto-skip
+    // Generous startup guard: only trigger if no manifest/frame arrives within 14s
     stallTimerRef.current = window.setTimeout(() => {
       if (!startedPlaying) {
         handleFatalFailure('Channel did not respond in time (offline or unreachable).', true);
       }
-    }, 8500);
+    }, 14000);
 
     const lowerRaw = safeActiveUrl.toLowerCase();
     const isRawMpegTs =
@@ -420,34 +435,42 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
         handleFatalFailure('MPEG-TS stream failed to start.', true);
       }
     } else if (looksLikeHls && Hls.isSupported()) {
+      // Standard battle-tested HLS.js main player configuration (matches stctvbd.com playback reliability)
       const hls = new Hls({
-        enableWorker: false,
+        enableWorker: true,
         lowLatencyMode: false,
-        liveSyncDurationCount: 2,
-        liveMaxLatencyDurationCount: 5,
-        maxLiveSyncPlaybackRate: 1.08,
         backBufferLength: 30,
-        maxBufferLength: 16,
-        maxMaxBufferLength: 32,
-        maxBufferHole: 0.5,
-        nudgeOffset: 0.1,
-        nudgeMaxRetry: 5,
+        maxBufferLength: 30,
+        maxMaxBufferLength: 60,
         startFragPrefetch: true,
-        highBufferWatchdogPeriod: 2,
-        startLevel: -1,
-        manifestLoadingTimeOut: 6000,
-        manifestLoadingMaxRetry: 1,
-        levelLoadingTimeOut: 6000,
-        levelLoadingMaxRetry: 1,
-        fragLoadingTimeOut: 9000,
-        fragLoadingMaxRetry: 2,
+        manifestLoadingTimeOut: 12000,
+        manifestLoadingMaxRetry: 3,
+        levelLoadingTimeOut: 12000,
+        levelLoadingMaxRetry: 3,
+        fragLoadingTimeOut: 15000,
+        fragLoadingMaxRetry: 3,
       });
       hlsRef.current = hls;
-      hls.loadSource(effectivePlayUrl);
       hls.attachMedia(video);
 
+      hls.on(Hls.Events.MEDIA_ATTACHED, () => {
+        hls.loadSource(effectivePlayUrl);
+      });
+
       hls.on(Hls.Events.MANIFEST_PARSED, () => {
+        if (stallTimerRef.current) {
+          window.clearTimeout(stallTimerRef.current);
+          stallTimerRef.current = null;
+        }
         tryAutoplay();
+      });
+
+      hls.on(Hls.Events.FRAG_BUFFERED, () => {
+        setIsBuffering(false);
+        if (stallTimerRef.current) {
+          window.clearTimeout(stallTimerRef.current);
+          stallTimerRef.current = null;
+        }
       });
 
       hls.on(Hls.Events.ERROR, (_evt, data) => {
@@ -515,10 +538,6 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
     usedProxy,
     retryNonce,
     needsHttpsProxy,
-    onStreamErrorReport,
-    onStreamLatencyReport,
-    onAutoNextOffline,
-    showFeedback,
   ]);
 
   // Configure Media Session API for background playback & lockscreen controls on Android/iOS/Desktop
@@ -830,16 +849,21 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
             autoPlay
             playsInline
             preload="auto"
-            controls={false}
-            onClick={togglePlayPause}
-            onPlay={() => {
-              setIsPlaying(true);
-              setIsBuffering(false);
+            controls={useNativeControls}
+            onClick={useNativeControls ? undefined : togglePlayPause}
+            onPlay={(e) => {
+              if (e.currentTarget.readyState >= 2) {
+                setIsPlaying(true);
+                setIsBuffering(false);
+              }
             }}
             onPause={() => setIsPlaying(false)}
             onWaiting={() => setIsBuffering(true)}
             onCanPlay={() => setIsBuffering(false)}
-            onPlaying={() => setIsBuffering(false)}
+            onPlaying={() => {
+              setIsPlaying(true);
+              setIsBuffering(false);
+            }}
             onTimeUpdate={(e) => {
               const v = e.currentTarget;
               if (!v.paused && v.readyState >= 3) {
@@ -870,8 +894,8 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
           />
         )}
 
-        {/* Modern Broadcast Signal Waveform Loader (replaces plain spinning circle) */}
-        {!isEmbed && isBuffering && !errorMsg && (
+        {/* Modern Broadcast Signal Waveform Loader (hidden in native HTML5 controls mode) */}
+        {!isEmbed && !useNativeControls && isBuffering && !errorMsg && (
           <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center bg-[#080A0F]/72 backdrop-blur-[2px] gap-4 overflow-hidden">
             <div className="flex items-end gap-1.5 h-10" aria-hidden="true">
               {[0, 120, 240, 160, 40].map((delay, i) => (
@@ -943,6 +967,19 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
                 Next Online
                 <ChevronRight className="w-3.5 h-3.5" />
               </button>
+              <button
+                onClick={() => {
+                  setUseNativeControls(true);
+                  setErrorMsg(null);
+                  setUsedBackup(false);
+                  setUsedProxy(false);
+                  setRetryNonce((n) => n + 1);
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/10 text-white text-xs font-medium hover:bg-white/15 transition-colors"
+              >
+                <Play className="w-3.5 h-3.5" />
+                Native Player
+              </button>
               {safeActiveUrl && (
                 <a
                   href={safeActiveUrl}
@@ -958,8 +995,8 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
           </div>
         )}
 
-        {/* Controls Overlay (non-mini video mode) */}
-        {!isMini && !isEmbed && !errorMsg && (
+        {/* Controls Overlay (non-mini video mode, hidden when native player is toggled on) */}
+        {!isMini && !isEmbed && !useNativeControls && !errorMsg && (
           <div
             className={`absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 via-black/55 to-transparent px-3 sm:px-5 pt-12 pb-3 transition-opacity duration-200 ${
               controlsVisible || !isPlaying ? 'opacity-100' : 'opacity-0 pointer-events-none'
@@ -1063,6 +1100,17 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
                   className="px-2.5 h-[36px] rounded-lg text-xs font-mono text-white/90 hover:text-white hover:bg-white/10 transition-colors whitespace-nowrap"
                 >
                   {SPEEDS[speedIdx]}×
+                </button>
+                <button
+                  onClick={() => setUseNativeControls((v) => !v)}
+                  title="Switch to native browser player controls"
+                  className={`px-2.5 h-[36px] rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
+                    useNativeControls
+                      ? 'bg-[#F97316] text-white'
+                      : 'text-white/90 hover:text-white hover:bg-white/10'
+                  }`}
+                >
+                  Native
                 </button>
                 <button
                   onClick={cycleZoom}

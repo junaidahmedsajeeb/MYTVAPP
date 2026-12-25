@@ -259,6 +259,10 @@ export default function App() {
     () => sortedChannels.filter((c) => c.isActive),
     [sortedChannels]
   );
+  const playableListRef = useRef<TVChannel[]>(playableList);
+  useEffect(() => {
+    playableListRef.current = playableList;
+  }, [playableList]);
 
   const handleNextChannel = useCallback(() => {
     if (playableList.length === 0) return;
@@ -308,42 +312,39 @@ export default function App() {
     }));
   }, []);
 
-  const handleAutoNextOffline = useCallback(
-    (failedChannelId: string) => {
-      autoSkipFailedRef.current.add(failedChannelId);
-      const list = playableList;
-      if (list.length <= 1) return;
+  const handleAutoNextOffline = useCallback((failedChannelId: string) => {
+    autoSkipFailedRef.current.add(failedChannelId);
+    const list = playableListRef.current;
+    if (list.length <= 1) return;
 
-      const failedIdx = Math.max(
-        0,
-        list.findIndex((c) => c.id === failedChannelId)
-      );
-      const reach = reachabilityRef.current;
-      const orderedCandidates: TVChannel[] = [];
-      for (let i = 1; i < list.length; i++) {
-        orderedCandidates.push(list[(failedIdx + i) % list.length]);
-      }
+    const failedIdx = Math.max(
+      0,
+      list.findIndex((c) => c.id === failedChannelId)
+    );
+    const reach = reachabilityRef.current;
+    const orderedCandidates: TVChannel[] = [];
+    for (let i = 1; i < list.length; i++) {
+      orderedCandidates.push(list[(failedIdx + i) % list.length]);
+    }
 
-      const untried = orderedCandidates.filter((c) => !autoSkipFailedRef.current.has(c.id));
-      if (untried.length === 0) return;
+    const untried = orderedCandidates.filter((c) => !autoSkipFailedRef.current.has(c.id));
+    if (untried.length === 0) return;
 
-      // Strictly prefer longtime healthy channels, then working, then unverified (skipping delayed/offline)
-      const nextHealthyLong = untried.find((c) => {
-        const r = reach[c.streamUrl];
-        return r?.status === 'working' && r?.healthyLongtime;
-      });
-      const nextWorking = untried.find((c) => reach[c.streamUrl]?.status === 'working');
-      const nextUnverified = untried.find((c) => {
-        const st = reach[c.streamUrl]?.status;
-        return st !== 'unreachable' && st !== 'slow';
-      });
-      const next = nextHealthyLong || nextWorking || nextUnverified;
-      if (next) {
-        setActiveChannelId(next.id);
-      }
-    },
-    [playableList]
-  );
+    // Strictly prefer longtime healthy channels, then working, then unverified (skipping delayed/offline)
+    const nextHealthyLong = untried.find((c) => {
+      const r = reach[c.streamUrl];
+      return r?.status === 'working' && r?.healthyLongtime;
+    });
+    const nextWorking = untried.find((c) => reach[c.streamUrl]?.status === 'working');
+    const nextUnverified = untried.find((c) => {
+      const st = reach[c.streamUrl]?.status;
+      return st !== 'unreachable' && st !== 'slow';
+    });
+    const next = nextHealthyLong || nextWorking || nextUnverified;
+    if (next) {
+      setActiveChannelId(next.id);
+    }
+  }, []);
 
   const { digitsBuffer } = useTvRemote({
     enabled: tvMode,
