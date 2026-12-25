@@ -503,7 +503,7 @@ export default function App() {
       {/* Main Content with Smooth Compositor View Transition */}
       <main
         key={activeTab}
-        className="fanta-view-enter flex-1 w-full max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 pb-24 md:pb-14"
+        className="fanta-view-enter flex-1 w-full max-w-[1440px] mx-auto px-3 sm:px-6 lg:px-8 py-3 sm:py-8 pb-24 md:pb-14"
       >
         {activeTab === 'tv' && (
           <LiveTvView
@@ -656,7 +656,7 @@ export default function App() {
       {activeTab !== 'admin' && (
         <nav
           aria-label="Primary navigation"
-          className="md:hidden fixed bottom-0 inset-x-0 z-40 h-14 pb-safe bg-[#0B0E14]/95 backdrop-blur-lg border-t border-white/10 grid items-center"
+          className="md:hidden fixed bottom-0 inset-x-0 z-40 min-h-[60px] pb-safe bg-[#090C12]/96 backdrop-blur-xl border-t border-white/10 grid items-stretch"
           style={{ gridTemplateColumns: `repeat(${navItems.length}, minmax(0, 1fr))` }}
         >
           {navItems.map((item) => {
@@ -665,13 +665,19 @@ export default function App() {
               <button
                 key={item.id}
                 onClick={() => switchTab(item.id)}
-                className={`flex flex-col items-center justify-center gap-0.5 h-full transition-colors ${
+                className={`relative flex flex-col items-center justify-center gap-1 py-2 transition-colors active:scale-95 ${
                   active ? 'text-[#F97316]' : 'text-slate-400'
                 }`}
                 style={active ? { color: accentHex } : undefined}
               >
+                {active && (
+                  <span
+                    className="absolute top-0 h-[2px] w-10 rounded-full"
+                    style={{ backgroundColor: accentHex }}
+                  />
+                )}
                 {item.icon}
-                <span className="text-[10px] font-medium leading-none">{item.mobileLabel}</span>
+                <span className="text-[11px] font-medium leading-none">{item.mobileLabel}</span>
               </button>
             );
           })}

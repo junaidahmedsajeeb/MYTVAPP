@@ -742,10 +742,10 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
   const isMax = mode === 'max';
 
   const wrapperClasses = isMini
-    ? 'fixed bottom-20 right-4 lg:bottom-6 lg:right-6 z-50 w-[290px] sm:w-[340px] rounded-2xl overflow-hidden bg-[#0D1117] border border-white/15 shadow-2xl shadow-black/80'
+    ? 'fixed bottom-[72px] right-3 lg:bottom-6 lg:right-6 z-50 w-[280px] sm:w-[340px] rounded-2xl overflow-hidden bg-[#0D1117] border border-white/15 shadow-2xl shadow-black/80'
     : isMax
       ? 'fixed inset-0 z-50 bg-[#050709] flex flex-col'
-      : 'relative w-full rounded-2xl overflow-hidden bg-[#0D1117] border border-white/10';
+      : 'relative w-full rounded-none sm:rounded-2xl overflow-hidden bg-[#0D1117] border-y sm:border border-white/10';
 
   return (
     <div
@@ -882,16 +882,28 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
               if (hlsRef.current || mpegtsRef.current) return;
               if (!usedBackup && channel.backupUrl && isSafeHttpUrl(channel.backupUrl)) {
                 setUsedBackup(true);
-                showFeedback('Switched to backup stream');
+                showFeedbackRef.current('Switched to backup stream');
               } else {
                 setIsBuffering(false);
+                setIsPlaying(false);
                 setErrorMsg(
                   'Unable to play stream on this network. Switch to an Online channel or open directly.'
                 );
-                onStreamErrorReport?.(safeActiveUrl);
+                onStreamErrorReportRef.current?.(safeActiveUrl);
               }
             }}
           />
+        )}
+
+        {/* Quick exit pill so users are never trapped when Native HTML5 controls are enabled */}
+        {!isEmbed && useNativeControls && !errorMsg && (
+          <button
+            type="button"
+            onClick={() => setUseNativeControls(false)}
+            className="absolute top-3 right-3 z-20 px-3 py-1.5 rounded-lg bg-black/75 hover:bg-black/90 border border-white/15 text-[11px] font-medium text-white backdrop-blur-sm"
+          >
+            FanTa Controls
+          </button>
         )}
 
         {/* Modern Broadcast Signal Waveform Loader (hidden in native HTML5 controls mode) */}
@@ -1035,14 +1047,16 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
                 >
                   <SkipBack className="w-4 h-4" />
                 </button>
-                <button
-                  onClick={() => seekBy(-10)}
-                  title="Rewind 10 seconds"
-                  aria-label="Rewind 10 seconds"
-                  className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg text-white/90 hover:text-white hover:bg-white/10 transition-colors"
-                >
-                  <RotateCcw className="w-4 h-4" />
-                </button>
+                {!isLive && channel.kind === 'video' && (
+                  <button
+                    onClick={() => seekBy(-10)}
+                    title="Rewind 10 seconds"
+                    aria-label="Rewind 10 seconds"
+                    className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg text-white/90 hover:text-white hover:bg-white/10 transition-colors"
+                  >
+                    <RotateCcw className="w-4 h-4" />
+                  </button>
+                )}
                 <button
                   onClick={togglePlayPause}
                   title={isPlaying ? 'Pause' : 'Play'}
@@ -1051,14 +1065,16 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
                 >
                   {isPlaying ? <Pause className="w-5 h-5" /> : <Play className="w-5 h-5 ml-0.5" />}
                 </button>
-                <button
-                  onClick={() => seekBy(10)}
-                  title="Forward 10 seconds"
-                  aria-label="Forward 10 seconds"
-                  className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg text-white/90 hover:text-white hover:bg-white/10 transition-colors"
-                >
-                  <RotateCw className="w-4 h-4" />
-                </button>
+                {!isLive && channel.kind === 'video' && (
+                  <button
+                    onClick={() => seekBy(10)}
+                    title="Forward 10 seconds"
+                    aria-label="Forward 10 seconds"
+                    className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg text-white/90 hover:text-white hover:bg-white/10 transition-colors"
+                  >
+                    <RotateCw className="w-4 h-4" />
+                  </button>
+                )}
                 <button
                   onClick={onNextChannel}
                   title="Next channel"
@@ -1187,7 +1203,7 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
 
       {/* Inline Metadata & Quick Action Bar */}
       {!isMini && !isMax && (
-        <div className="flex flex-wrap items-center justify-between gap-4 px-4 sm:px-5 py-3.5 bg-[#11151B] border-t border-white/8">
+        <div className="flex flex-wrap items-center justify-between gap-2.5 sm:gap-4 px-3 py-2.5 sm:px-5 sm:py-3.5 bg-[#11151B] border-t border-white/8">
           <div className="min-w-0 space-y-0.5">
             <div className="flex items-center gap-2.5">
               <span className="font-mono text-xs font-medium text-[#F97316] tabular-nums shrink-0">

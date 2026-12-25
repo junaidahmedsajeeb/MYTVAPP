@@ -1,5 +1,9 @@
 import { ExternalLink, Heart, Play, RefreshCw, Search } from 'lucide-react';
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import heroBroadcastImg from '../assets/images/fanta_hero_broadcast_1798019305831.jpg';
+import moviesCardImg from '../assets/images/fanta_movies_card_1798019303800.jpg';
+import newsCardImg from '../assets/images/fanta_news_card_1798019303648.jpg';
+import sportsCardImg from '../assets/images/fanta_sports_card_1798019304870.jpg';
 import { DEFAULT_FEATURES, DEFAULT_HOME_SECTIONS } from '../data/seedData.ts';
 import type {
   AppSettings,
@@ -91,21 +95,53 @@ const SPOTLIGHT_CARDS: {
     title: 'Live News Desks',
     subtitle: 'Somoy, Jamuna, Independent, Ekattor & global feeds',
     category: 'News',
-    image: '/src/assets/images/fanta_news_card_1798019303648.jpg',
+    image: newsCardImg,
   },
   {
     title: 'Matchday & Sports',
     subtitle: 'BDIX sports portals ready for cricket & football nights',
     category: 'Sports',
-    image: '/src/assets/images/fanta_sports_card_1798019304870.jpg',
+    image: sportsCardImg,
   },
   {
     title: 'Cinema & Streams',
     subtitle: 'HD movie channels, direct MP4 playback & downloads',
     category: 'Movies',
-    image: '/src/assets/images/fanta_movies_card_1798019303800.jpg',
+    image: moviesCardImg,
   },
 ];
+
+const ChannelThumb: React.FC<{
+  channel: TVChannel;
+  hasSnapshot: boolean;
+  sizeClass: string;
+  textClass: string;
+}> = ({ channel, hasSnapshot, sizeClass, textClass }) => {
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [channel.id, hasSnapshot]);
+
+  return (
+    <div
+      className={`relative rounded-lg overflow-hidden flex items-center justify-center font-display font-bold text-white shrink-0 border border-white/10 ${sizeClass} ${textClass}`}
+      style={{ backgroundColor: `${channel.accentHex || '#F97316'}36` }}
+    >
+      {hasSnapshot && !failed ? (
+        <img
+          src={`/api/tv/snapshot/${encodeURIComponent(channel.id)}`}
+          alt={channel.name}
+          loading="lazy"
+          onError={() => setFailed(true)}
+          className="w-full h-full object-cover"
+        />
+      ) : (
+        channel.logoText || channel.name.slice(0, 2).toUpperCase()
+      )}
+    </div>
+  );
+};
 
 function statusCopy(result?: ReachabilityResult): { label: string; colorClass: string } {
   if (!result || result.status === 'unknown' || result.status === 'checking') {
@@ -163,6 +199,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [showOffline, setShowOffline] = useState(false);
   const [snapshotIds, setSnapshotIds] = useState<Set<string>>(new Set());
+  const channelGridRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -333,21 +370,12 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
   const renderThumbnail = (ch: TVChannel, sizeClass: string, textClass: string) => {
     const slug = ch.id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 80);
     return (
-      <div
-        className={`relative rounded-lg overflow-hidden flex items-center justify-center font-display font-bold text-white shrink-0 border border-white/10 ${sizeClass} ${textClass}`}
-        style={{ backgroundColor: `${ch.accentHex || '#F97316'}36` }}
-      >
-        {snapshotIds.has(slug) ? (
-          <img
-            src={`/api/tv/snapshot/${encodeURIComponent(ch.id)}`}
-            alt={ch.name}
-            loading="lazy"
-            className="w-full h-full object-cover"
-          />
-        ) : (
-          ch.logoText || ch.name.slice(0, 2).toUpperCase()
-        )}
-      </div>
+      <ChannelThumb
+        channel={ch}
+        hasSnapshot={snapshotIds.has(slug)}
+        sizeClass={sizeClass}
+        textClass={textClass}
+      />
     );
   };
 
@@ -357,7 +385,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
     switch (section.type) {
       case 'hero':
         return (
-          <section key={section.id} className="text-center max-w-2xl mx-auto pt-2 sm:pt-4 space-y-3">
+          <section key={section.id} className="hidden sm:block text-center max-w-2xl mx-auto pt-2 sm:pt-4 space-y-3">
             <div className="flex justify-center">
               <FanTaLogo size="lg" />
             </div>
@@ -371,10 +399,13 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
 
       case 'player':
         return (
-          <section key={section.id} className="max-w-5xl mx-auto space-y-5">
+          <section
+            key={section.id}
+            className="sticky top-14 z-20 -mx-3 -mt-3 sm:mx-0 sm:mt-0 sm:static sm:z-auto max-w-5xl sm:mx-auto space-y-5"
+          >
             <div
               key={activeChannel?.id || 'hero-empty'}
-              className="fanta-channel-swap rounded-2xl shadow-[0_28px_80px_-24px_rgba(249,115,22,0.18)]"
+              className="fanta-channel-swap rounded-none sm:rounded-2xl shadow-[0_18px_48px_-20px_rgba(0,0,0,0.9)] sm:shadow-[0_28px_80px_-24px_rgba(249,115,22,0.18)]"
             >
               {activeChannel && playerMode === 'inline' ? (
                 <FanTaPlayer
@@ -392,11 +423,10 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
                   onAutoNextOffline={onAutoNextOffline}
                 />
               ) : (
-                <div className="relative aspect-video w-full rounded-2xl overflow-hidden bg-[#11151B] border border-white/10">
+                <div className="relative aspect-video w-full rounded-none sm:rounded-2xl overflow-hidden bg-[#11151B] border-y sm:border border-white/10">
                   <img
-                    src="/src/assets/images/fanta_hero_broadcast_1798019305831.jpg"
+                    src={heroBroadcastImg}
                     alt="FanTa broadcast theater"
-                    referrerPolicy="no-referrer"
                     className="w-full h-full object-cover opacity-55"
                   />
                   <div className="absolute inset-0 bg-gradient-to-t from-[#080A0F] via-[#080A0F]/45 to-transparent flex flex-col items-center justify-center text-center p-6 sm:p-10">
@@ -438,9 +468,9 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
       case 'quickSwitch':
         if (!features.showQuickSwitchRail) return null;
         return (
-          <section key={section.id} className="max-w-[1380px] mx-auto space-y-6">
+          <section key={section.id} className="max-w-[1380px] mx-auto space-y-4 sm:space-y-6">
             {/* Easy-Access Category Tabs RIGHT BELOW THE PLAYER */}
-            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1 px-1">
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar touch-scroll pb-1">
               {CATEGORIES.map((cat) => (
                 <button
                   key={cat}
@@ -457,8 +487,8 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
             </div>
 
             {/* Smooth Wider Quick Switch Rail (STC-first, synced with selected category) */}
-            <div className="space-y-3">
-              <div className="flex items-center justify-between gap-3 px-1">
+            <div className="space-y-2.5 sm:space-y-3">
+              <div className="flex items-center justify-between gap-3 px-0.5">
                 <p className="text-xs text-slate-400 tabular-nums">
                   {selectedCategory === 'All'
                     ? 'Quick Switch'
@@ -466,7 +496,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
                       ? 'Healthy Channels'
                       : selectedCategory}{' '}
                   · {workingCount > 0 ? `${workingCount} online · ` : ''}
-                  {uniqueActiveChannels.length} unique channels
+                  {uniqueActiveChannels.length} channels
                 </p>
                 {features.showNetworkScanner && (
                   <button
@@ -479,7 +509,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
                   </button>
                 )}
               </div>
-              <div className="flex items-center gap-3 overflow-x-auto no-scrollbar pb-2 snap-x">
+              <div className="flex items-center gap-2.5 sm:gap-3 overflow-x-auto no-scrollbar touch-scroll pb-2 snap-x">
                 {railChannels.map((ch) => {
                   const isSelected = activeChannel?.id === ch.id;
                   const st = statusCopy(reachability[ch.streamUrl]);
@@ -638,7 +668,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
 
       case 'channelGrid':
         return (
-          <section key={section.id} className="space-y-6">
+          <section key={section.id} ref={channelGridRef} className="space-y-4 sm:space-y-6 scroll-mt-20">
             <div className="flex flex-col items-center gap-4">
               <div className="flex items-center gap-3">
                 <h2 className="font-display text-2xl font-semibold text-white text-center">
@@ -710,7 +740,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
                 </button>
               </div>
             ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+              <div className="grid grid-cols-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2.5 sm:gap-4">
                 {filteredChannels.map((ch) => {
                   const isSelected = activeChannel?.id === ch.id;
                   const st = statusCopy(reachability[ch.streamUrl]);
@@ -719,7 +749,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
                   return (
                     <div
                       key={ch.id}
-                      className={`fanta-card-lift rounded-2xl border flex flex-col justify-between p-4 ${
+                      className={`fanta-card-lift rounded-xl sm:rounded-2xl border flex flex-col justify-between p-2.5 sm:p-4 ${
                         isSelected
                           ? 'bg-[#181D28] border-[#F97316]/65'
                           : 'bg-[#11151D] border-white/8 hover:border-white/22 hover:bg-[#151B25]'
@@ -727,57 +757,50 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
                     >
                       <button
                         onClick={() => onSelectChannel(ch)}
-                        className="w-full text-left flex items-start gap-3.5"
+                        className="w-full text-left flex flex-col sm:flex-row items-stretch sm:items-start gap-2 sm:gap-3.5"
                       >
-                        <div
-                          className="relative w-14 h-12 rounded-xl overflow-hidden flex items-center justify-center font-display text-sm font-bold text-white shrink-0 border border-white/12"
-                          style={{ backgroundColor: `${ch.accentHex || '#F97316'}36` }}
-                        >
-                          {snapshotIds.has(ch.id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 80)) ? (
-                            <img
-                              src={`/api/tv/snapshot/${encodeURIComponent(ch.id)}`}
-                              alt={ch.name}
-                              loading="lazy"
-                              className="w-full h-full object-cover"
-                            />
-                          ) : (
-                            ch.logoText || ch.name.slice(0, 2).toUpperCase()
-                          )}
-                        </div>
-                        <div className="min-w-0 flex-1 space-y-1">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="font-mono text-[11px] text-slate-400 tabular-nums">
+                        {renderThumbnail(
+                          ch,
+                          'w-full aspect-video sm:aspect-auto sm:w-14 sm:h-12',
+                          'text-sm'
+                        )}
+                        <div className="min-w-0 flex-1 space-y-0.5 sm:space-y-1">
+                          <div className="flex items-center justify-between gap-1.5">
+                            <span className="font-mono text-[10px] sm:text-[11px] text-slate-400 tabular-nums shrink-0">
                               CH {String(ch.number).padStart(2, '0')}
                             </span>
-                            <span className={`text-[11px] font-medium tabular-nums ${st.colorClass}`}>
+                            <span
+                              className={`text-[10px] sm:text-[11px] font-medium tabular-nums truncate ${st.colorClass}`}
+                            >
                               {st.label}
                             </span>
                           </div>
-                          <h3 className="font-display text-base font-semibold text-white truncate">
+                          <h3 className="font-display text-[13px] sm:text-base font-semibold text-white truncate">
                             {ch.name}
                           </h3>
-                          <p className="text-xs text-slate-400 truncate">
-                            {ch.category} · {ch.quality} · {ch.sourceName}
+                          <p className="text-[11px] sm:text-xs text-slate-400 truncate">
+                            {ch.category} · {ch.quality}
+                            <span className="hidden sm:inline"> · {ch.sourceName}</span>
                           </p>
                         </div>
                       </button>
 
-                      <div className="mt-4 pt-3 border-t border-white/6 flex items-center justify-between">
+                      <div className="mt-2 sm:mt-4 pt-2 sm:pt-3 border-t border-white/6 flex items-center justify-between">
                         <button
                           onClick={() => onSelectChannel(ch)}
-                          className="inline-flex items-center gap-1.5 text-xs font-medium text-[#F97316] hover:text-[#FDBA74] transition-colors"
+                          className="inline-flex items-center gap-1 sm:gap-1.5 text-[11px] sm:text-xs font-medium text-[#F97316] hover:text-[#FDBA74] transition-colors"
                         >
-                          <Play className="w-3.5 h-3.5 fill-current" />
-                          {ch.kind === 'embed' ? 'Open Inside' : 'Watch Live'}
+                          <Play className="w-3 h-3 sm:w-3.5 sm:h-3.5 fill-current" />
+                          {ch.kind === 'embed' ? 'Open' : 'Watch'}
                         </button>
                         <button
                           onClick={() => onToggleFavorite(ch.id)}
                           aria-label={fav ? 'Remove favorite' : 'Save favorite'}
-                          className={`p-1.5 rounded-lg transition-colors ${
+                          className={`p-1 sm:p-1.5 rounded-lg transition-colors ${
                             fav ? 'text-[#F97316]' : 'text-slate-500 hover:text-slate-200'
                           }`}
                         >
-                          <Heart className={`w-4 h-4 ${fav ? 'fill-current' : ''}`} />
+                          <Heart className={`w-3.5 h-3.5 sm:w-4 sm:h-4 ${fav ? 'fill-current' : ''}`} />
                         </button>
                       </div>
                     </div>
@@ -801,14 +824,13 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
                   key={card.category}
                   onClick={() => {
                     setSelectedCategory(card.category);
-                    window.scrollTo({ top: 520, behavior: 'smooth' });
+                    channelGridRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
                   }}
                   className="group fanta-card-lift relative aspect-[16/9] rounded-2xl overflow-hidden text-left border border-white/10"
                 >
                   <img
                     src={card.image}
                     alt={card.title}
-                    referrerPolicy="no-referrer"
                     className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
                   />
                   <div className="absolute inset-0 bg-gradient-to-t from-black/88 via-black/42 to-transparent flex flex-col justify-end p-5">
@@ -862,5 +884,5 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
     }
   };
 
-  return <div className="space-y-12">{orderedSections.map(renderSection)}</div>;
+  return <div className="space-y-6 sm:space-y-12">{orderedSections.map(renderSection)}</div>;
 };

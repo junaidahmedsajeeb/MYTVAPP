@@ -1175,6 +1175,7 @@ async function startServer() {
   app.get('/api/catalog/poster', async (req, res) => {
     const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
     if (!rawUrl || !isSafeHttpUrl(rawUrl)) {
+      res.setHeader('Cache-Control', 'no-store');
       res.status(400).end();
       return;
     }
@@ -1182,15 +1183,18 @@ async function startServer() {
     try {
       parsed = new URL(rawUrl);
     } catch {
+      res.setHeader('Cache-Control', 'no-store');
       res.status(400).end();
       return;
     }
     const allowBdixScrape = process.env.ALLOW_BDIX_SCRAPE === 'true';
     if (!isAllowedPosterHost(parsed.hostname)) {
+      res.setHeader('Cache-Control', 'no-store');
       res.status(403).end();
       return;
     }
     if (!allowBdixScrape && isPrivateOrLocalHostname(parsed.hostname)) {
+      res.setHeader('Cache-Control', 'no-store');
       res.status(403).end();
       return;
     }
@@ -1200,6 +1204,7 @@ async function startServer() {
     if (memHit) {
       setPosterMemCache(hash, memHit); // refresh LRU
       res.setHeader('Content-Type', memHit.ctype);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Cache-Control', 'public, max-age=604800, immutable');
       res.send(memHit.buf);
       return;
@@ -1217,6 +1222,7 @@ async function startServer() {
           const buf = fs.readFileSync(dataPath);
           setPosterMemCache(hash, { buf, ctype: cachedType });
           res.setHeader('Content-Type', cachedType);
+          res.setHeader('X-Content-Type-Options', 'nosniff');
           res.setHeader('Cache-Control', 'public, max-age=2592000, immutable');
           res.send(buf);
           return;
@@ -1230,13 +1236,17 @@ async function startServer() {
     if (!job) {
       job = (async () => {
         const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 12000);
+        const timer = setTimeout(() => controller.abort(), 7000);
         try {
           const resp = await fetch(parsed.toString(), {
+            redirect: 'follow',
             signal: controller.signal,
             headers: {
-              'User-Agent': 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 FanTaMediaBot/1.0',
+              'User-Agent':
+                'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+              Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
               Referer: `${parsed.origin}/`,
+              Origin: parsed.origin,
             },
           });
           if (!resp.ok) return { status: 404 };
@@ -1265,10 +1275,12 @@ async function startServer() {
 
     const result = await job;
     if ('status' in result) {
+      res.setHeader('Cache-Control', 'no-store');
       res.status(result.status).end();
       return;
     }
     res.setHeader('Content-Type', result.ctype);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Cache-Control', 'public, max-age=604800, immutable');
     res.send(result.buf);
   });

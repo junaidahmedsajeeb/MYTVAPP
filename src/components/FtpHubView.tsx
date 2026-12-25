@@ -208,7 +208,7 @@ export const FtpHubView: React.FC<FtpHubViewProps> = ({
       {/* Centered Filter & Search */}
       <section className="space-y-5">
         <div className="flex flex-col items-center gap-4">
-          <div className="flex flex-wrap items-center justify-center gap-1.5">
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar touch-scroll max-w-full w-full sm:w-auto sm:flex-wrap sm:justify-center pb-1">
             {SITE_CATEGORIES.map((cat) => (
               <button
                 key={cat}

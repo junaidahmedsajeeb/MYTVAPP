@@ -71,7 +71,7 @@ export const SavedAndApkView: React.FC<SavedAndApkViewProps> = ({
     <div className="space-y-10">
       {/* Saved Channels */}
       <section className="space-y-4">
-        <div className="flex items-end justify-between gap-4 border-b border-white/8 pb-4">
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 sm:gap-4 border-b border-white/8 pb-4">
           <div>
             <h1 className="font-display text-2xl sm:text-3xl font-semibold text-white">
               Saved & Downloads
@@ -83,7 +83,7 @@ export const SavedAndApkView: React.FC<SavedAndApkViewProps> = ({
           <a
             href="/api/export/playlist.m3u8"
             download="fanta-bdix-channels.m3u8"
-            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white/8 hover:bg-white/14 text-xs font-medium text-white transition-colors whitespace-nowrap shrink-0"
+            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-white/8 hover:bg-white/14 text-xs font-medium text-white transition-colors whitespace-nowrap shrink-0 self-start sm:self-auto"
           >
             <Download className="w-4 h-4" />
             Export M3U8 Playlist

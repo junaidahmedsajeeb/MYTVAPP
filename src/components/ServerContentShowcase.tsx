@@ -46,6 +46,27 @@ function isValidPosterSrc(src?: string): boolean {
   return isSafeHttpUrl(src);
 }
 
+function getPosterCandidates(rawSrc?: string): string[] {
+  if (!rawSrc || !isValidPosterSrc(rawSrc)) return [];
+  const isHttpPage = typeof window !== 'undefined' && window.location.protocol === 'http:';
+  if (rawSrc.startsWith('/api/catalog/poster?url=')) {
+    try {
+      const qs = rawSrc.slice(rawSrc.indexOf('?') + 1);
+      const original = new URLSearchParams(qs).get('url') || '';
+      if (isHttpPage && isSafeHttpUrl(original)) {
+        return [original, rawSrc];
+      }
+      return [rawSrc];
+    } catch {
+      return [rawSrc];
+    }
+  }
+  if (isHttpPage && isSafeHttpUrl(rawSrc)) {
+    return [rawSrc, `/api/catalog/poster?url=${encodeURIComponent(rawSrc)}`];
+  }
+  return [rawSrc];
+}
+
 function isAdOrBannerItem(item: MediaCatalogItem): boolean {
   const title = (item.title || '').trim();
   const poster = (item.posterUrl || '').trim();
@@ -92,8 +113,17 @@ const PosterCard: React.FC<PosterCardProps> = ({
   onBroken,
 }) => {
   const imgRef = useRef<HTMLImageElement | null>(null);
+  const candidates = useMemo(() => getPosterCandidates(item.posterUrl), [item.posterUrl]);
+  const [candidateIdx, setCandidateIdx] = useState(0);
   const [imgFailed, setImgFailed] = useState(false);
   const [imgLoaded, setImgLoaded] = useState(false);
+  const activeSrc = candidates[candidateIdx] || '';
+
+  useEffect(() => {
+    setCandidateIdx(0);
+    setImgFailed(false);
+    setImgLoaded(false);
+  }, [item.id, item.posterUrl]);
 
   useEffect(() => {
     const img = imgRef.current;
@@ -101,11 +131,42 @@ const PosterCard: React.FC<PosterCardProps> = ({
       setImgLoaded(true);
       onLoaded?.(item.id);
     }
-  }, [item.id, item.posterUrl, onLoaded]);
+  }, [item.id, activeSrc, onLoaded]);
 
-  if (!isValidPosterSrc(item.posterUrl) || imgFailed) {
+  // Stall guard: if a poster route hangs silently (common on slow/blocked BDIX routes),
+  // switch automatically to the next route (direct <-> server proxy) or hide cleanly.
+  useEffect(() => {
+    if (imgLoaded || imgFailed || !activeSrc) return;
+    const timer = window.setTimeout(() => {
+      const img = imgRef.current;
+      if (img && img.complete && img.naturalWidth > 0) {
+        setImgLoaded(true);
+        onLoaded?.(item.id);
+        return;
+      }
+      if (candidateIdx + 1 < candidates.length) {
+        setCandidateIdx((prev) => prev + 1);
+      } else {
+        setImgFailed(true);
+        onBroken?.(item.id);
+      }
+    }, 6000);
+    return () => window.clearTimeout(timer);
+  }, [imgLoaded, imgFailed, activeSrc, candidateIdx, candidates.length, item.id, onLoaded, onBroken]);
+
+  if (!activeSrc || imgFailed) {
     return null;
   }
+
+  const handleImgError = () => {
+    if (candidateIdx + 1 < candidates.length) {
+      setImgLoaded(false);
+      setCandidateIdx((prev) => prev + 1);
+    } else {
+      setImgFailed(true);
+      onBroken?.(item.id);
+    }
+  };
 
   const displayTitle = cleanDisplayTitle(item.title);
   const viewsFromTitle = item.title.match(/\b(\d[\d,.]*[KM]?\s*views?)\b/i)?.[1];
@@ -118,15 +179,15 @@ const PosterCard: React.FC<PosterCardProps> = ({
       style={{ animationDelay: `${Math.min(idx * 20, 120)}ms` }}
       className="fanta-stagger-card fanta-card-lift group relative aspect-[2/3] w-full rounded-xl overflow-hidden text-left border border-white/10 hover:border-[var(--fanta-accent,#F97316)]/75 bg-[#121721]"
     >
-      {/* Smooth loading shimmer until cached/real poster finishes loading */}
+      {/* Smooth loading shimmer until real poster finishes loading */}
       {!imgLoaded && (
         <div className="absolute inset-0 bg-gradient-to-br from-[#1A202C] via-[#131823] to-[#0D111A] animate-pulse" />
       )}
 
-      {/* Real Original 2:3 Movie Poster Thumbnail */}
+      {/* Real Original 2:3 Movie Poster Thumbnail (direct-first on HTTP, proxy fallback) */}
       <img
         ref={imgRef}
-        src={item.posterUrl}
+        src={activeSrc}
         alt={displayTitle}
         loading={eager ? 'eager' : 'lazy'}
         decoding="async"
@@ -135,10 +196,7 @@ const PosterCard: React.FC<PosterCardProps> = ({
           setImgLoaded(true);
           onLoaded?.(item.id);
         }}
-        onError={() => {
-          setImgFailed(true);
-          onBroken?.(item.id);
-        }}
+        onError={handleImgError}
         className={`w-full h-full object-cover transition-all duration-300 ease-out group-hover:scale-105 ${
           imgLoaded ? 'opacity-100' : 'opacity-0'
         }`}
@@ -253,7 +311,7 @@ const PosterShelfRow: React.FC<PosterShelfRowProps> = ({
 
         <div
           ref={trackRef}
-          className="flex items-stretch gap-3 sm:gap-4 overflow-x-auto no-scrollbar snap-x snap-mandatory pb-2"
+          className="flex items-stretch gap-2.5 sm:gap-4 overflow-x-auto no-scrollbar touch-scroll snap-x snap-mandatory pb-2"
         >
           {items.map((item, idx) => (
             <div
@@ -548,22 +606,30 @@ export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
         </div>
       )}
 
-      {/* In-App Content Details & Launch Modal */}
+      {/* In-App Content Details & Launch Modal (native bottom-sheet on mobile) */}
       {activeCard && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4"
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/80 backdrop-blur-sm p-0 sm:p-4"
           onClick={() => setActiveCard(null)}
         >
           <div
-            className="fanta-modal-enter w-full max-w-lg rounded-2xl bg-[#11151D] border border-white/12 overflow-hidden shadow-2xl"
+            className="fanta-modal-enter w-full max-w-lg max-h-[90dvh] overflow-y-auto rounded-t-2xl sm:rounded-2xl bg-[#11151D] border border-white/12 shadow-2xl pb-safe"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="relative h-64 bg-[#0B0E14] overflow-hidden">
+            <div className="relative h-56 sm:h-64 bg-[#0B0E14] overflow-hidden">
               {isValidPosterSrc(activeCard.posterUrl) && (
                 <img
-                  src={activeCard.posterUrl}
+                  src={getPosterCandidates(activeCard.posterUrl)[0]}
                   alt={activeCard.title}
                   referrerPolicy="no-referrer"
+                  onError={(e) => {
+                    const fallback = getPosterCandidates(activeCard.posterUrl)[1];
+                    if (fallback && e.currentTarget.src !== fallback) {
+                      e.currentTarget.src = fallback;
+                    } else {
+                      e.currentTarget.style.display = 'none';
+                    }
+                  }}
                   className="w-full h-full object-cover"
                 />
               )}

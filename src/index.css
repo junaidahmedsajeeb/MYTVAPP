@@ -26,7 +26,8 @@
     background-attachment: fixed;
     color: #f4f6f9;
     min-height: 100dvh;
-    overflow-x: hidden;
+    overflow-x: clip;
+    overscroll-behavior-y: contain;
   }
 
   h1, h2, h3, h4, .font-display {
@@ -152,6 +153,10 @@
 .no-scrollbar {
   -ms-overflow-style: none;
   scrollbar-width: none;
+}
+
+.touch-scroll {
+  -webkit-overflow-scrolling: touch;
 }
 
 @supports (padding: max(0px)) {
