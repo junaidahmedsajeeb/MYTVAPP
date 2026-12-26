@@ -185,6 +185,7 @@ export const FtpHubView: React.FC<FtpHubViewProps> = ({
   const [iconIds, setIconIds] = useState<Set<string>>(new Set());
   const [serverFilter, setServerFilter] = useState<string>('All');
   const [catalogCounts, setCatalogCounts] = useState<Record<string, number>>({});
+  const [showAllServers, setShowAllServers] = useState(false);
   const featuredTrackRef = useRef<HTMLDivElement>(null);
   const showcaseRef = useRef<HTMLDivElement>(null);
 
@@ -274,39 +275,27 @@ export const FtpHubView: React.FC<FtpHubViewProps> = ({
   }, [sites, category, query, reachability, shouldHideOfflineSites]);
 
   return (
-    <div className="space-y-10">
-      {/* Compact Dashboard Title + Live Scan Bar */}
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 pt-1">
-        <div className="space-y-1">
-          <h1 className="font-display text-2xl sm:text-3xl font-semibold text-white">
-            Movies, Series & FTP Media
+    <div className="space-y-6">
+      {/* Compact Showcase Header */}
+      <div className="flex items-center justify-between gap-3 pt-1">
+        <div className="space-y-0.5 min-w-0">
+          <h1 className="font-display text-2xl sm:text-3xl font-semibold text-white truncate">
+            Movies & Series
           </h1>
-          <p className="text-xs sm:text-sm text-slate-400">
-            Watch and download directly inside FanTa — trending, new releases & category-wise shelves updated automatically.
+          <p className="text-xs sm:text-sm text-slate-400 truncate">
+            Today&apos;s uploads, trending & latest releases — play or download directly.
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={onScanNow}
-            disabled={isScanning}
-            className="inline-flex items-center gap-2 h-9 px-4 rounded-xl bg-[#F97316] hover:bg-[#EA580C] text-xs font-semibold text-white transition-colors disabled:opacity-60 whitespace-nowrap"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${isScanning ? 'animate-spin' : ''}`} />
-            {isScanning ? 'Checking...' : `${reachableCount} Live`}
-          </button>
-          <button
-            type="button"
-            onClick={onToggleAutoSort}
-            className={`h-9 px-3 rounded-xl text-xs font-medium border transition-colors whitespace-nowrap ${
-              autoSortReachable
-                ? 'border-[#F97316]/45 bg-[#F97316]/12 text-[#FDBA74]'
-                : 'border-white/10 bg-[#131822] text-slate-300'
-            }`}
-          >
-            Auto-Sort: {autoSortReachable ? 'On' : 'Off'}
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={onScanNow}
+          disabled={isScanning}
+          title="Refresh servers in background"
+          aria-label="Refresh servers in background"
+          className="inline-flex items-center justify-center w-9 h-9 rounded-xl bg-white/[0.08] hover:bg-white/[0.15] border border-white/10 text-slate-200 transition-colors disabled:opacity-60 shrink-0"
+        >
+          <RefreshCw className={`w-4 h-4 ${isScanning ? 'animate-spin' : ''}`} />
+        </button>
       </div>
 
       {/* Featured FTP Portals Slide Box Strip (Discovery, Circle, Showtime BD, DhakaFlix FIRST) */}
@@ -458,31 +447,50 @@ export const FtpHubView: React.FC<FtpHubViewProps> = ({
         />
       </div>
 
-      {/* Connected FTP Portals Directory (for direct browsing / external browser fallback) */}
-      <section className="space-y-5 pt-4 border-t border-white/8">
-        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
-          <div className="space-y-1">
-            <h2 className="font-display text-xl sm:text-2xl font-semibold text-white">
-              Connected FTP Servers
-            </h2>
-            <p className="text-xs text-slate-400">
-              Browse any portal directly — use the external arrow if a server blocks embedded frames.
-            </p>
-          </div>
-          {offlineThirdPartyCount > 0 && reachableCount > 0 && (
-            <button
-              type="button"
-              onClick={() => setShowOffline((v) => !v)}
-              className={`h-9 px-3.5 rounded-xl text-xs font-medium border transition-colors whitespace-nowrap tabular-nums self-start sm:self-auto ${
-                showOffline
-                  ? 'border-rose-500/45 bg-rose-500/12 text-rose-300'
-                  : 'border-white/10 bg-[#131822] text-slate-400 hover:text-white'
-              }`}
-            >
-              {showOffline ? 'Hide' : 'Show'} Offline ({offlineThirdPartyCount})
-            </button>
+      {/* Collapsible Full Server Directory — keeps the main view focused strictly on the movie showcase */}
+      <section className="space-y-4 pt-2 border-t border-white/8">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <button
+            type="button"
+            onClick={() => setShowAllServers((v) => !v)}
+            className="inline-flex items-center gap-2 h-10 px-4 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-xs sm:text-sm font-semibold text-white transition-colors"
+          >
+            <Server className="w-4 h-4 text-[#F97316]" />
+            {showAllServers ? 'Hide FTP Server List' : 'Browse All FTP Servers'}
+          </button>
+
+          {showAllServers && (
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={onToggleAutoSort}
+                className={`h-9 px-3 rounded-xl text-xs font-medium border transition-colors whitespace-nowrap ${
+                  autoSortReachable
+                    ? 'border-[#F97316]/45 bg-[#F97316]/12 text-[#FDBA74]'
+                    : 'border-white/10 bg-[#131822] text-slate-300'
+                }`}
+              >
+                Auto-Sort: {autoSortReachable ? 'On' : 'Off'}
+              </button>
+              {offlineThirdPartyCount > 0 && reachableCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setShowOffline((v) => !v)}
+                  className={`h-9 px-3.5 rounded-xl text-xs font-medium border transition-colors whitespace-nowrap tabular-nums ${
+                    showOffline
+                      ? 'border-rose-500/45 bg-rose-500/12 text-rose-300'
+                      : 'border-white/10 bg-[#131822] text-slate-400 hover:text-white'
+                  }`}
+                >
+                  {showOffline ? 'Hide' : 'Show'} Offline ({offlineThirdPartyCount})
+                </button>
+              )}
+            </div>
           )}
         </div>
+
+        {showAllServers && (
+          <div className="space-y-4">
 
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar touch-scroll max-w-full pb-0.5">
@@ -620,6 +628,8 @@ export const FtpHubView: React.FC<FtpHubViewProps> = ({
                 </div>
               );
             })}
+          </div>
+        )}
           </div>
         )}
       </section>

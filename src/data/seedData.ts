@@ -149,8 +149,8 @@ export const INITIAL_DATABASE: FanTaDatabase = {
     {
       id: 'site-circleftp',
       name: 'Circle FTP',
-      url: 'https://circleftp.net',
-      backupUrls: ['http://new.circleftp.net', 'http://index2.circleftp.net'],
+      url: 'http://hd.circleftp.net',
+      backupUrls: ['https://circleftp.net', 'http://new.circleftp.net'],
       category: 'Movies & Series',
       isp: 'Circle Network',
       isPrimary: true,

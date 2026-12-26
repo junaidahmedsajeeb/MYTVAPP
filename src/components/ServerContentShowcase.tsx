@@ -1019,12 +1019,11 @@ export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
                 void fetchLiveCatalog(true);
               }}
               disabled={syncing}
-              title="Refresh movie posters"
-              aria-label="Refresh movie posters"
-              className="inline-flex items-center gap-1.5 h-9 px-3 rounded-xl text-xs font-medium bg-white/[0.10] hover:bg-white/[0.18] text-white transition-colors disabled:opacity-60 whitespace-nowrap shrink-0"
+              title="Refresh showcase"
+              aria-label="Refresh showcase"
+              className="inline-flex items-center justify-center h-9 w-9 rounded-xl bg-white/[0.10] hover:bg-white/[0.18] text-white transition-colors disabled:opacity-60 shrink-0"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
-              <span className="hidden sm:inline">{syncing ? 'Syncing...' : 'Refresh'}</span>
             </button>
           </div>
         </div>
@@ -1049,13 +1048,9 @@ export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
         )}
       </div>
 
-      {/* Loading Skeleton (5-column Frosted Glass Shelf) */}
-      {(initialLoading || (syncing && pollAttempts < 2)) && realItems.length === 0 ? (
-        <div className="relative z-10 rounded-2xl sm:rounded-3xl bg-white/[0.06] border border-white/[0.12] p-4 sm:p-5 space-y-3">
-          <div className="flex items-center gap-2 text-xs text-slate-300">
-            <Loader2 className="w-3.5 h-3.5 animate-spin text-[#F97316]" />
-            Loading live movie & series posters from your FTP servers...
-          </div>
+      {/* Silent Frosted Poster Skeletons (never shows "Loading..." or "Syncing..." text) */}
+      {realItems.length === 0 ? (
+        <div className="relative z-10 rounded-2xl sm:rounded-3xl bg-white/[0.06] border border-white/[0.12] p-4 sm:p-5">
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3 sm:gap-4">
             {Array.from({ length: 10 }).map((_, idx) => (
               <div
@@ -1063,53 +1058,6 @@ export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
                 className="aspect-[2/3] w-full rounded-xl bg-white/[0.07] border border-white/10 animate-pulse"
               />
             ))}
-          </div>
-        </div>
-      ) : realItems.length === 0 ? (
-        /* Helpful Empty Fallback Card — Never a blank void! */
-        <div className="relative z-10 rounded-2xl sm:rounded-3xl bg-white/[0.06] border border-white/[0.12] p-6 sm:p-8 text-center space-y-4">
-          <div className="max-w-lg mx-auto space-y-1.5">
-            <h3 className="font-display text-lg sm:text-xl font-semibold text-white">
-              Movie Shelves Are Syncing
-            </h3>
-            <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
-              No live posters were pulled from your connected servers yet. Tap Retry Sync below, or launch your live Discovery FTP movie library directly.
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center justify-center gap-2.5">
-            <button
-              type="button"
-              disabled={syncing}
-              onClick={() => {
-                setPollAttempts(0);
-                void fetchLiveCatalog(true);
-              }}
-              className="inline-flex items-center gap-2 h-10 px-5 rounded-xl bg-[#F97316] hover:bg-[#EA580C] text-xs font-semibold text-white transition-colors disabled:opacity-60"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
-              {syncing ? 'Syncing...' : 'Retry Sync'}
-            </button>
-            <a
-              href="https://movies.discoveryftp.net/m"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-2 h-10 px-4 rounded-xl bg-white/12 hover:bg-white/20 border border-white/15 text-xs font-medium text-white transition-colors"
-            >
-              <ExternalLink className="w-3.5 h-3.5" />
-              Open Discovery FTP Movies
-            </a>
-            {quickMoviePortals.map((p) =>
-              isSafeHttpUrl(p.url) && p.id !== 'site-discovery' ? (
-                <button
-                  key={p.id}
-                  type="button"
-                  onClick={() => onOpenPortalModal(p, p.url)}
-                  className="inline-flex items-center gap-1.5 h-10 px-3.5 rounded-xl bg-white/8 hover:bg-white/14 text-xs font-medium text-slate-200 transition-colors"
-                >
-                  {p.name}
-                </button>
-              ) : null
-            )}
           </div>
         </div>
       ) : viewAllShelf ? (

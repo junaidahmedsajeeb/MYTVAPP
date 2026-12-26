@@ -966,6 +966,12 @@ async function startServer() {
     if (/stctvbd\.com/i.test(out.url) || out.id === 'site-stctvbd') {
       out.supportsEmbed = false;
     }
+    if (/circleftp\.net/i.test(out.url) || out.id === 'site-circleftp') {
+      const merged = Array.from(
+        new Set(['http://hd.circleftp.net', out.url, ...(out.backupUrls || [])])
+      ).filter((u) => isSafeHttpUrl(u) && !/index2\.circleftp\.net/i.test(u));
+      out.backupUrls = merged.filter((u) => u !== out.url);
+    }
     if (/discoveryftp\.net/i.test(out.url) || out.id === 'site-discovery') {
       out.supportsEmbed = false;
       const merged = Array.from(
@@ -1191,6 +1197,7 @@ async function startServer() {
   };
 
   const CATALOG_CACHE_FILE = path.resolve(DATA_DIR, 'catalog-cache.json');
+  const CATALOG_SEED_FILE = path.resolve(DATA_DIR, 'catalog-seed.json');
   let catalogFirstSeen = new Map<string, number>();
   let lastLiveCatalog: LiveCatalogRecord[] = [];
   let lastCatalogSyncAt = 0;
@@ -1217,6 +1224,27 @@ async function startServer() {
     }
   } catch {
     // Ignore corrupted cache
+  }
+
+  // Instant zero-wait fallback: load bundled real showcase snapshot if cache is missing/small
+  if (lastLiveCatalog.length < 10) {
+    try {
+      if (fs.existsSync(CATALOG_SEED_FILE)) {
+        const seedJson = JSON.parse(fs.readFileSync(CATALOG_SEED_FILE, 'utf8')) as {
+          items?: LiveCatalogRecord[];
+        };
+        if (Array.isArray(seedJson.items)) {
+          const seedClean = seedJson.items.filter(
+            (item) => !isGarbageCatalogItem(item.title, item.url, item.posterUrl)
+          );
+          if (seedClean.length > lastLiveCatalog.length) {
+            lastLiveCatalog = seedClean;
+          }
+        }
+      }
+    } catch {
+      // Ignore missing seed snapshot
+    }
   }
 
   const saveCatalogCache = () => {
@@ -2234,6 +2262,84 @@ async function startServer() {
     }
   });
 
+  // Dedicated parser for Showtime BD Today Uploaded grid (IMDb rating, size, views, direct Download link)
+  const parseShowTimeTodayUpload = (html: string, baseUrl: string, site: BdixSite): LiveCatalogRecord[] => {
+    const out: LiveCatalogRecord[] = [];
+    const seen = new Set<string>();
+    const now = Date.now();
+    const decodeEnt = (s: string) =>
+      (s || '')
+        .replace(/&amp;/gi, '&')
+        .replace(/&quot;/gi, '"')
+        .replace(/&#39;|&#8217;|&#x27;/gi, "'")
+        .replace(/&nbsp;/gi, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+
+    const parts = html.split(/<div\s+class="single_movie/i).slice(1);
+    for (const part of parts) {
+      if (out.length >= 24) break;
+      const hrefM = part.match(/href=["']([^"']*\/SingleMovie\/\d+[^"']*)["']/i);
+      const imgM = part.match(/<img[^>]+(?:data-src|src)=["']([^"']+)["']/i);
+      const capM = part.match(/<figcaption>[\s\S]*?<a[^>]*>([\s\S]*?)<\/a>/i);
+      const ratingM = part.match(/<h5>[\s\S]*?(\d\.\d)/i);
+      const sizeM = part.match(/<h6>\s*([^<]+?)\s*<\/h6>/i);
+      const viewsM = part.match(/movie-card-views[\s\S]*?(\d[\d,.]*[KM]?)\s*<span/i);
+      const dlM = part.match(/class="movie-card-download"[^>]*href=["']([^"']+)["']/i);
+      if (!hrefM?.[1] || !imgM?.[1]) continue;
+
+      let absUrl = '';
+      let absPoster = '';
+      let dlUrl: string | undefined;
+      try {
+        absUrl = new URL(hrefM[1].trim(), baseUrl).toString();
+        absPoster = new URL(imgM[1].trim(), baseUrl).toString();
+        if (dlM?.[1]) dlUrl = new URL(dlM[1].trim(), baseUrl).toString();
+      } catch {
+        continue;
+      }
+      if (!isSafeHttpUrl(absUrl) || !isSafeHttpUrl(absPoster) || seen.has(absUrl)) continue;
+      const rawTitle = decodeEnt((capM?.[1] || '').replace(/<[^>]+>/g, ' '));
+      if (!rawTitle || rawTitle.length < 2) continue;
+
+      const year = extractYearTag(rawTitle) || '2026';
+      const qual = extractQualityTag(rawTitle) || 'HD';
+      const rating = ratingM?.[1]?.trim();
+      const size = sizeM?.[1]?.replace(/<[^>]+>/g, '').trim();
+      const viewsLabel = viewsM?.[1] ? `${viewsM[1]} views` : undefined;
+      const cleanTitle =
+        rawTitle
+          .replace(/\(\d{4}\)/g, '')
+          .replace(/\b(4K|2160P|1080P|720P|WEB-?DL|WEBRIP|HDTC|CAMRIP|HDRIP|BLURAY|WEBHD)\b/gi, '')
+          .replace(/\s{2,}/g, ' ')
+          .trim() || rawTitle;
+      if (isGarbageCatalogItem(cleanTitle, absUrl, absPoster)) continue;
+
+      seen.add(absUrl);
+      const { firstSeenAt } = stampFirstSeen(absUrl, now - out.length * 1000);
+      out.push({
+        id: `live-${site.id}-${crypto.createHash('md5').update(absUrl).digest('hex').slice(0, 8)}`,
+        title: cleanTitle,
+        subtitle: [rating ? `IMDb ${rating}` : '', size || '', 'Showtime Today'].filter(Boolean).join(' · '),
+        category: guessMediaCategory(rawTitle),
+        siteId: site.id,
+        serverName: 'Showtime BD',
+        url: absUrl,
+        downloadUrl: dlUrl && isSafeHttpUrl(dlUrl) ? dlUrl : undefined,
+        posterUrl: toProxiedPosterUrl(absPoster),
+        year,
+        views: size || viewsLabel,
+        quality: [qual, rating ? `★ ${rating}` : ''].filter(Boolean).join('|'),
+        language: /hindi/i.test(rawTitle) ? 'Hindi Dubbed' : 'HD Stream',
+        accentHex: '#E11D48',
+        isLiveFetched: true,
+        isNew: true,
+        firstSeenAt,
+      });
+    }
+    return out;
+  };
+
   // Dedicated section-aware parser for Showtime BD (real 2026 Hollywood/Bollywood/South/Bangla/Trending posters)
   const parseShowTimeSections = (html: string, baseUrl: string, site: BdixSite): LiveCatalogRecord[] => {
     const out: LiveCatalogRecord[] = [];
@@ -2629,12 +2735,15 @@ async function startServer() {
     await Promise.all(
       targetSites.map(async (site) => {
         const isShowtime = site.id === 'site-showtime' || /showtimebd\.com/i.test(site.url);
+        const isCircle = site.id === 'site-circleftp' || /circleftp\.net/i.test(site.url);
         const extraUrls =
           /discoveryftp\.net/i.test(site.url) || site.id === 'site-discovery'
             ? ['https://movies.discoveryftp.net/m', 'http://movies.discoveryftp.net/m', 'https://dflix.discoveryftp.net']
             : isShowtime
-              ? ['http://showtimebd.com', 'https://showtimebd.com']
-              : [];
+              ? ['http://showtimebd.com/movie/today_upload', 'http://showtimebd.com']
+              : isCircle
+                ? ['http://hd.circleftp.net', 'http://new.circleftp.net']
+                : [];
         const urlsToTry = Array.from(
           new Set(
             [...extraUrls, site.url, ...(site.backupUrls || [])].filter(
@@ -2778,12 +2887,16 @@ async function startServer() {
             if (!resp.ok) continue;
             const html = (await resp.text()).slice(0, 450_000);
             if (isDirectoryIndexHtml(html)) continue;
-            const parsedCards = parsed.hostname.includes('discoveryftp.net')
-              ? parseDiscoveryFtpCards(html, resp.url || parsed.toString(), site)
-              : parsePosterHtmlCards(html, resp.url || parsed.toString(), site);
+            const isTodayUpload = parsed.hostname.includes('showtimebd.com') && parsed.pathname.includes('today_upload');
+            const parsedCards = isTodayUpload
+              ? parseShowTimeTodayUpload(html, resp.url || parsed.toString(), site)
+              : parsed.hostname.includes('discoveryftp.net')
+                ? parseDiscoveryFtpCards(html, resp.url || parsed.toString(), site)
+                : parsePosterHtmlCards(html, resp.url || parsed.toString(), site);
             if (parsedCards.length > 0) {
               pulled.push(...parsedCards);
-              break;
+              // Keep going for Showtime BD so we merge both Today Uploaded AND full category shelves
+              if (!isTodayUpload) break;
             }
           } catch {
             // Silently skip unreachable sites and try next mirror
@@ -2885,36 +2998,34 @@ async function startServer() {
     }
   }
 
-  // Auto-pull fresh posters & newly added movies every 15 minutes in the background
+  // Trigger silent background refresh 2s after startup so live updates arrive seamlessly
+  setTimeout(() => {
+    void refreshLiveCatalog(false);
+  }, 2000);
+
+  // Auto-pull fresh posters & newly added movies every 15 minutes silently in the background
   setInterval(() => {
     void refreshLiveCatalog(true);
   }, 15 * 60 * 1000);
 
-  // Live catalog endpoint: filters legacy garbage, waits briefly on cold start, and keeps retrying partial caches (<10 items).
-  app.get('/api/catalog/live-items', async (req, res) => {
+  // Live catalog endpoint: ALWAYS instant (<10ms) from cache/seed — all scraping happens silently in the background.
+  app.get('/api/catalog/live-items', (req, res) => {
     const force = req.query.force === '1';
-    const currentClean = lastLiveCatalog.filter(
-      (item) => !isGarbageCatalogItem(item.title, item.url, item.posterUrl)
-    );
-    if (currentClean.length !== lastLiveCatalog.length) {
-      lastLiveCatalog = currentClean;
-    }
-
-    if (currentClean.length < 10) {
-      const refreshPromise = refreshLiveCatalog(force || currentClean.length === 0);
-      const timeoutPromise = new Promise<void>((resolve) => setTimeout(resolve, 6500));
-      await Promise.race([refreshPromise, timeoutPromise]);
-    } else if (force || Date.now() - lastCatalogSyncAt > 15 * 60 * 1000) {
-      void refreshLiveCatalog(force);
-    }
-
     const cleanOut = lastLiveCatalog.filter(
       (item) => !isGarbageCatalogItem(item.title, item.url, item.posterUrl)
     );
+    if (cleanOut.length !== lastLiveCatalog.length) {
+      lastLiveCatalog = cleanOut;
+    }
+
+    if (force || cleanOut.length < 10 || Date.now() - lastCatalogSyncAt > 15 * 60 * 1000) {
+      void refreshLiveCatalog(force);
+    }
+
     res.setHeader('Cache-Control', 'no-store');
     res.json({
       items: cleanOut,
-      syncing: cleanOut.length < 10 || posterPrewarmRunning,
+      syncing: false,
       checkedAt: lastCatalogSyncAt ? new Date(lastCatalogSyncAt).toISOString() : new Date().toISOString(),
     });
   });
