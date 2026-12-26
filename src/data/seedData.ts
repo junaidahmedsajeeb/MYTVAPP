@@ -108,7 +108,7 @@ export const INITIAL_DATABASE: FanTaDatabase = {
       category: 'Primary Portal',
       isp: 'Primary Source',
       isPrimary: true,
-      supportsEmbed: true,
+      supportsEmbed: false,
       isBdixOnly: true,
       description: 'Fast local live TV portal with Bangla, Sports, News, Indian & Entertainment channels.',
       tags: ['Live TV', 'Primary', 'Bangla'],

@@ -963,6 +963,9 @@ async function startServer() {
     if (out.backupUrls) {
       out.backupUrls = out.backupUrls.filter((u) => !/panel\.stctvbd\.com\/login/i.test(u));
     }
+    if (/stctvbd\.com/i.test(out.url) || out.id === 'site-stctvbd') {
+      out.supportsEmbed = false;
+    }
     if (/discoveryftp\.net/i.test(out.url) || out.id === 'site-discovery') {
       out.supportsEmbed = false;
       const merged = Array.from(
@@ -2629,7 +2632,9 @@ async function startServer() {
         const extraUrls =
           /discoveryftp\.net/i.test(site.url) || site.id === 'site-discovery'
             ? ['https://movies.discoveryftp.net/m', 'http://movies.discoveryftp.net/m', 'https://dflix.discoveryftp.net']
-            : [];
+            : isShowtime
+              ? ['http://showtimebd.com', 'https://showtimebd.com']
+              : [];
         const urlsToTry = Array.from(
           new Set(
             [...extraUrls, site.url, ...(site.backupUrls || [])].filter(
@@ -2933,12 +2938,20 @@ async function startServer() {
       res.status(403).json({ ok: false, embedAllowed: false, error: 'Host not in registered server list.' });
       return;
     }
-    // Known portals that refuse iframe embedding
+    // Known portals that refuse iframe embedding in Chrome/Android WebView
     if (/discoveryftp\.net$/i.test(parsed.hostname) || parsed.hostname.toLowerCase().endsWith('.discoveryftp.net')) {
       res.json({
         ok: true,
         embedAllowed: false,
         reason: 'Discovery FTP blocks embedded viewing. Tap Open to launch directly in your browser.',
+      });
+      return;
+    }
+    if (/stctvbd\.com$/i.test(parsed.hostname) || parsed.hostname.toLowerCase().endsWith('.stctvbd.com')) {
+      res.json({
+        ok: true,
+        embedAllowed: false,
+        reason: 'STC TV BD blocks inside-app frames. Tap Open STC TV BD below to launch it directly in your browser.',
       });
       return;
     }
@@ -2967,18 +2980,32 @@ async function startServer() {
       const xfo = (resp.headers.get('x-frame-options') || '').toLowerCase();
       const csp = (resp.headers.get('content-security-policy') || '').toLowerCase();
       const hasFrameAncestorsBlock = /frame-ancestors\s+(?:'none'|'self'|https?:)/i.test(csp);
-      const blocked = xfo.includes('deny') || xfo.includes('sameorigin') || hasFrameAncestorsBlock;
+      const headerBlocked =
+        xfo.includes('deny') ||
+        xfo.includes('sameorigin') ||
+        xfo.includes('allow-from') ||
+        hasFrameAncestorsBlock;
+      const statusBlocked = resp.status >= 400;
+      const blocked = headerBlocked || statusBlocked;
       const entry = {
         embedAllowed: !blocked,
-        reason: blocked
+        reason: headerBlocked
           ? 'This portal restricts embedded viewing for security. Open it directly in a new tab.'
-          : undefined,
+          : statusBlocked
+            ? `This portal returned HTTP ${resp.status} inside the viewer. Open it directly in your browser.`
+            : undefined,
         checkedAt: Date.now(),
       };
       embedCheckCache.set(parsed.origin, entry);
       res.json({ ok: true, embedAllowed: entry.embedAllowed, reason: entry.reason });
     } catch {
-      res.json({ ok: true, embedAllowed: true });
+      const entry = {
+        embedAllowed: false,
+        reason: 'Could not verify embedded frame support for this portal. Tap Open below to launch it directly in your browser.',
+        checkedAt: Date.now(),
+      };
+      embedCheckCache.set(parsed.origin, entry);
+      res.json({ ok: true, embedAllowed: false, reason: entry.reason });
     } finally {
       clearTimeout(timer);
     }

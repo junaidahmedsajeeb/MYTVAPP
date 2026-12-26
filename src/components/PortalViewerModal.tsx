@@ -53,11 +53,11 @@ export const PortalViewerModal: React.FC<PortalViewerModalProps> = ({
   useEffect(() => {
     if (!site) return;
     const target = activeUrl && isSafeHttpUrl(activeUrl) ? activeUrl : site.url;
-    if (!site.supportsEmbed || /discoveryftp\.net/i.test(target)) {
+    if (!site.supportsEmbed || /discoveryftp\.net|stctvbd\.com/i.test(target)) {
       setEmbedStatus({
         checking: false,
         allowed: false,
-        reason: 'This portal blocks embedded viewing. Tap Open below to launch directly in your browser.',
+        reason: `${site.name} blocks embedded viewing. Tap Open below to launch directly in your browser.`,
       });
       setFrameLoading(false);
       return;
@@ -253,24 +253,34 @@ export const PortalViewerModal: React.FC<PortalViewerModalProps> = ({
       {allMirrors.length > 1 && (
         <div className="flex items-center gap-1.5 px-3 py-1.5 bg-[#090C12] border-b border-white/8 overflow-x-auto no-scrollbar touch-scroll shrink-0">
           <span className="text-[11px] text-slate-500 shrink-0 pr-1">Mirrors</span>
-          {allMirrors.map((mirror, idx) => (
-            <button
-              key={mirror}
-              type="button"
-              onClick={() => {
-                setActiveUrl(mirror);
-                setFrameLoading(true);
-                setReloadTick((n) => n + 1);
-              }}
-              className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
-                urlToOpen === mirror
-                  ? 'bg-[#F97316]/20 text-[#FDBA74] border border-[#F97316]/45'
-                  : 'bg-white/5 text-slate-400 hover:text-white border border-transparent'
-              }`}
-            >
-              {idx === 0 ? 'Main' : `M${idx + 1}`} · {getHostnameLabel(mirror)}
-            </button>
-          ))}
+          {allMirrors.map((mirror, idx) => {
+            const mirrorLabel = (() => {
+              try {
+                const u = new URL(mirror);
+                return u.port ? `${u.hostname}:${u.port}` : u.hostname;
+              } catch {
+                return getHostnameLabel(mirror);
+              }
+            })();
+            return (
+              <button
+                key={mirror}
+                type="button"
+                onClick={() => {
+                  setActiveUrl(mirror);
+                  setFrameLoading(true);
+                  setReloadTick((n) => n + 1);
+                }}
+                className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  urlToOpen === mirror
+                    ? 'bg-[#F97316]/20 text-[#FDBA74] border border-[#F97316]/45'
+                    : 'bg-white/5 text-slate-400 hover:text-white border border-transparent'
+                }`}
+              >
+                {idx === 0 ? 'Main' : `M${idx + 1}`} · {mirrorLabel}
+              </button>
+            );
+          })}
         </div>
       )}
 
