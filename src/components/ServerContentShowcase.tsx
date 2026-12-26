@@ -1239,16 +1239,13 @@ export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
       {activeCard &&
         createPortal(
           <div
-            className="fixed inset-0 z-[70] flex items-end sm:items-center justify-center bg-black/84 p-0 sm:p-4"
+            className="fixed inset-0 z-[70] flex items-center justify-center bg-black/84 backdrop-blur-sm p-3 sm:p-4"
             onClick={() => setActiveCard(null)}
           >
             <div
-              className="fanta-modal-enter w-full max-w-lg max-h-[90dvh] flex flex-col overflow-hidden rounded-t-2xl sm:rounded-2xl bg-[#141724] border border-white/15 shadow-2xl pb-safe"
+              className="fanta-modal-enter w-full max-w-lg max-h-[88dvh] flex flex-col overflow-hidden rounded-2xl bg-[#141724] border border-white/15 shadow-2xl"
               onClick={(e) => e.stopPropagation()}
             >
-              <div className="sm:hidden flex justify-center pt-2 pb-1 bg-[#0B0E14] shrink-0" aria-hidden="true">
-                <span className="w-10 h-1 rounded-full bg-white/25" />
-              </div>
               <div className="relative h-44 sm:h-52 bg-[#0B0E14] overflow-hidden shrink-0">
                 {isValidPosterSrc(activeCard.posterUrl) && (
                   <img
@@ -1296,7 +1293,9 @@ export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
                   {activeReach?.latencyMs && (
                     <span className="text-emerald-400">· {activeReach.latencyMs} ms</span>
                   )}
-                  <span className="font-mono">· {getHostnameLabel(activeCard.url)}</span>
+                  {!isPrivateOrBdixIp(activeCard.url) && (
+                    <span className="font-mono">· {getHostnameLabel(activeCard.url)}</span>
+                  )}
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2.5 pt-1">

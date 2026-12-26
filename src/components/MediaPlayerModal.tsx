@@ -15,7 +15,7 @@ import {
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { BdixSite, MediaCatalogItem } from '../types.ts';
-import { getHostnameLabel, isPrivateOrBdixIp, isSafeHttpUrl } from '../utils/networkProbe.ts';
+import { isPrivateOrBdixIp, isSafeHttpUrl } from '../utils/networkProbe.ts';
 
 interface ResolvedMediaSource {
   url: string;
@@ -433,7 +433,7 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
     if (playbackError) {
       setPlaybackError(null);
       setTranscodeOffsetSec(0);
-      setStreamMode(isAviFormat(activeSource.url) ? 'transcode' : 'direct');
+      setStreamMode(getInitialStreamMode(activeSource.url));
       v.load();
     }
     if (v.paused || v.ended) {
@@ -535,15 +535,15 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[80] flex items-end sm:items-center justify-center bg-black/92 p-0 sm:p-4"
+      className="fixed inset-0 z-[80] flex items-center justify-center bg-black/90 backdrop-blur-sm p-2.5 sm:p-4"
       onClick={onClose}
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="fanta-modal-enter w-full max-w-4xl max-h-[95dvh] flex flex-col overflow-hidden rounded-t-2xl sm:rounded-2xl bg-[#0D1118] border border-white/12 shadow-2xl pb-safe"
+        className="fanta-modal-enter w-full max-w-4xl max-h-[92dvh] flex flex-col overflow-hidden rounded-2xl bg-[#0D1118] border border-white/12 shadow-2xl"
       >
-        {/* Minimal Header: Title + Download + Close */}
-        <div className="flex items-center justify-between gap-3 px-4 py-3 border-b border-white/8 bg-[#0A0E14] shrink-0">
+        {/* Minimal Header: Title + Close (Download stays cleanly in footer next to Play/Pause) */}
+        <div className="flex items-center justify-between gap-3 px-3.5 sm:px-4 py-2.5 sm:py-3 border-b border-white/8 bg-[#0A0E14] shrink-0">
           <div className="min-w-0">
             <p className="text-[11px] font-medium text-[#F97316] truncate">
               {item.serverName}
@@ -554,26 +554,14 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
               {resolved?.title || item.title}
             </h2>
           </div>
-          <div className="flex items-center gap-1.5 shrink-0">
-            {safeDownloadHref && (
-              <a
-                href={safeDownloadHref}
-                download
-                className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg bg-[#F97316] hover:bg-[#EA580C] text-xs font-semibold text-white transition-colors whitespace-nowrap"
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span>Download</span>
-              </a>
-            )}
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="Close player"
-              className="w-9 h-9 rounded-lg bg-white/8 hover:bg-white/16 text-slate-200 flex items-center justify-center transition-colors"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close player"
+            className="w-9 h-9 rounded-xl bg-white/8 hover:bg-white/16 text-slate-200 flex items-center justify-center transition-colors shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
         </div>
 
         {/* Built-In HTML5 / HLS Video Player Viewport */}
@@ -613,7 +601,7 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
               <video
                 ref={videoRef}
                 playsInline
-                preload="auto"
+                preload="metadata"
                 poster={item.posterUrl || resolved?.posterUrl}
                 onPlay={() => {
                   setIsPlaying(true);
@@ -757,7 +745,7 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
                       <button
                         type="button"
                         onClick={() => setSpeedIdx((i) => (i + 1) % SPEEDS.length)}
-                        className="h-8 px-2.5 rounded-lg bg-white/10 hover:bg-white/20 text-[11px] font-mono text-white tabular-nums"
+                        className="hidden sm:inline-flex items-center h-8 px-2.5 rounded-lg bg-white/10 hover:bg-white/20 text-[11px] font-mono text-white tabular-nums"
                       >
                         {SPEEDS[speedIdx]}x
                       </button>
@@ -837,15 +825,12 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
           )}
         </div>
 
-        {/* Minimal Footer: Play & Download ONLY */}
-        <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-3 bg-[#0A0E14] border-t border-white/8 shrink-0">
-          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400 tabular-nums min-w-0">
-            {cleanQuality && <span className="text-slate-100 font-medium">{cleanQuality}</span>}
-            {(resolved?.size || item.views) && <span>· {resolved?.size || item.views}</span>}
-            {activeSource && (
-              <span className="font-mono text-slate-500 truncate max-w-[180px]">
-                · {getHostnameLabel(activeSource.url)}
-              </span>
+        {/* Minimal Footer: Clean metadata + Play & Download ONLY */}
+        <div className="px-3.5 sm:px-4 py-3 flex items-center justify-between gap-2.5 bg-[#0A0E14] border-t border-white/8 shrink-0">
+          <div className="flex items-center gap-1.5 text-xs text-slate-400 tabular-nums min-w-0 truncate">
+            {cleanQuality && <span className="text-slate-100 font-medium truncate">{cleanQuality}</span>}
+            {(resolved?.size || item.views) && (
+              <span className="shrink-0">· {resolved?.size || item.views}</span>
             )}
           </div>
 
@@ -859,7 +844,7 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
                     setSelectedSourceIdx(idx);
                     setTranscodeOffsetSec(0);
                     setProbedDurationSec(0);
-                    setStreamMode(isAviFormat(src.url) ? 'transcode' : 'direct');
+                    setStreamMode(getInitialStreamMode(src.url));
                     setPlaybackError(null);
                   }}
                   className={`h-9 px-3 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap ${

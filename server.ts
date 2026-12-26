@@ -4759,6 +4759,8 @@ async function startServer() {
     if (p.endsWith('.m3u8')) return 'application/vnd.apple.mpegurl';
     if (p.endsWith('.mov')) return 'video/quicktime';
     if (p.endsWith('.avi')) return 'video/x-msvideo';
+    if (p.endsWith('.ts')) return 'video/mp2t';
+    if (p.endsWith('.flv')) return 'video/x-flv';
     return 'application/octet-stream';
   };
 
@@ -5049,6 +5051,8 @@ async function startServer() {
           if (!res.headersSent) {
             res.status(200);
             res.setHeader('Content-Type', 'video/mp4');
+            res.setHeader('Content-Disposition', 'inline');
+            res.setHeader('X-Content-Type-Options', 'nosniff');
             res.setHeader('Cache-Control', 'no-store');
             res.setHeader('Accept-Ranges', 'none');
             res.setHeader('X-FanTa-Transcode', canCopyVideo ? 'remux' : 'h264');
@@ -5151,11 +5155,14 @@ async function startServer() {
       const cRange = upstream.headers.get('content-range');
       if (cRange) res.setHeader('Content-Range', cRange);
 
+      res.setHeader('X-Content-Type-Options', 'nosniff');
       if (forceDownload) {
         const rawName = decodeURIComponent(parsed.pathname.split('/').pop() || 'fanta-movie.mp4')
           .replace(/["\\\r\n]/g, '')
           .slice(0, 120) || 'fanta-movie.mp4';
         res.setHeader('Content-Disposition', `attachment; filename="${rawName}"`);
+      } else {
+        res.setHeader('Content-Disposition', 'inline');
       }
 
       if (!upstream.body) {
