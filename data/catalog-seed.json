@@ -8,7 +8,7 @@
       "siteId": "site-showtime",
       "serverName": "Showtime BD",
       "url": "http://showtimebd.com/movie/SingleMovie/88790",
-      "downloadUrl": "http://showtimebd.com/movie/Download/88790",
+      "downloadUrl": "http://10.100.100.10:89/spring_2026/MOVIE%20COLLECTION/Hollywood%20Movies/Where%20Sweet%20Dreams%20Die%20(2026)%20WEB-DL.mp4",
       "posterUrl": "/api/catalog/poster?url=http%3A%2F%2Fshowtimebd.com%2Fkachajal%2Fimages%2Fmovie-slider%2FWhere_Sweet_Dreams_Die_(2026)_WEB-DL.jpg",
       "year": "2026",
       "views": "1.75 GB",
@@ -17,7 +17,8 @@
       "accentHex": "#E11D48",
       "isLiveFetched": true,
       "isNew": true,
-      "firstSeenAt": 1798306204769
+      "firstSeenAt": 1798306204769,
+      "playableDirect": true
     },
     {
       "id": "live-site-showtime-efce9646",
@@ -27,7 +28,7 @@
       "siteId": "site-showtime",
       "serverName": "Showtime BD",
       "url": "http://showtimebd.com/movie/SingleMovie/88789",
-      "downloadUrl": "http://showtimebd.com/movie/Download/88789",
+      "downloadUrl": "http://10.100.100.10:89/spring_2026/MOVIE%20COLLECTION/Hollywood%20Movies/Viewpoint%20(2026)%20WEB-DL.mp4",
       "posterUrl": "/api/catalog/poster?url=http%3A%2F%2Fshowtimebd.com%2Fkachajal%2Fimages%2Fmovie-slider%2FViewpoint_(2026)_WEB-DL.jpg",
       "year": "2026",
       "views": "1.4 GB",
@@ -36,7 +37,8 @@
       "accentHex": "#E11D48",
       "isLiveFetched": true,
       "isNew": true,
-      "firstSeenAt": 1798306203769
+      "firstSeenAt": 1798306203769,
+      "playableDirect": true
     },
     {
       "id": "live-site-showtime-89d4f627",
@@ -46,7 +48,7 @@
       "siteId": "site-showtime",
       "serverName": "Showtime BD",
       "url": "http://showtimebd.com/movie/SingleMovie/88788",
-      "downloadUrl": "http://showtimebd.com/movie/Download/88788",
+      "downloadUrl": "http://10.100.100.10:89/spring_2026/MOVIE%20COLLECTION/Hollywood%20Movies/The%20Edge%20of%20Existence%20(2026)%20WEB-DL.mp4",
       "posterUrl": "/api/catalog/poster?url=http%3A%2F%2Fshowtimebd.com%2Fkachajal%2Fimages%2Fmovie-slider%2FThe_Edge_of_Existence_(2026)_WEB-DL.jpg",
       "year": "2026",
       "views": "1.05 GB",
@@ -55,7 +57,8 @@
       "accentHex": "#E11D48",
       "isLiveFetched": true,
       "isNew": true,
-      "firstSeenAt": 1798306202769
+      "firstSeenAt": 1798306202769,
+      "playableDirect": true
     },
     {
       "id": "live-site-showtime-14f05727",
@@ -65,7 +68,7 @@
       "siteId": "site-showtime",
       "serverName": "Showtime BD",
       "url": "http://showtimebd.com/movie/SingleMovie/88787",
-      "downloadUrl": "http://showtimebd.com/movie/Download/88787",
+      "downloadUrl": "http://10.100.100.10:89/spring_2026/MOVIE%20COLLECTION/Hollywood%20Movies/The%20Delicate%20Art%20of%20Cooking%20Italian%20and%20Killing%20Your%20Wife%20(2026)%20WEB-DL.mp4",
       "posterUrl": "/api/catalog/poster?url=http%3A%2F%2Fshowtimebd.com%2Fkachajal%2Fimages%2Fmovie-slider%2FThe_Delicate_Art_of_Cooking_Italian_and_Killing_Your_Wife_(2026)_WEB-DL.jpg",
       "year": "2026",
       "views": "1.65 GB",
@@ -74,7 +77,8 @@
       "accentHex": "#E11D48",
       "isLiveFetched": true,
       "isNew": true,
-      "firstSeenAt": 1798306201769
+      "firstSeenAt": 1798306201769,
+      "playableDirect": true
     },
     {
       "id": "live-site-showtime-eeac2c8d",
@@ -84,7 +88,7 @@
       "siteId": "site-showtime",
       "serverName": "Showtime BD",
       "url": "http://showtimebd.com/movie/SingleMovie/88786",
-      "downloadUrl": "http://showtimebd.com/movie/Download/88786",
+      "downloadUrl": "http://10.100.100.10:89/spring_2026/MOVIE%20COLLECTION/Hollywood%20Movies/The%20Clutterbucks%20(2026)%20WEB-DL.mp4",
       "posterUrl": "/api/catalog/poster?url=http%3A%2F%2Fshowtimebd.com%2Fkachajal%2Fimages%2Fmovie-slider%2FThe_Clutterbucks_(2026)_WEB-DL.jpg",
       "year": "2026",
       "views": "1.55 GB",
@@ -93,7 +97,8 @@
       "accentHex": "#E11D48",
       "isLiveFetched": true,
       "isNew": true,
-      "firstSeenAt": 1798306200769
+      "firstSeenAt": 1798306200769,
+      "playableDirect": true
     },
     {
       "id": "live-site-showtime-7f352032",
@@ -103,7 +108,7 @@
       "siteId": "site-showtime",
       "serverName": "Showtime BD",
       "url": "http://showtimebd.com/movie/SingleMovie/88785",
-      "downloadUrl": "http://showtimebd.com/movie/Download/88785",
+      "downloadUrl": "http://10.100.100.10:89/spring_2026/MOVIE%20COLLECTION/Hollywood%20Movies/Synthetic%20(2026)%20WEB-DL.mp4",
       "posterUrl": "/api/catalog/poster?url=http%3A%2F%2Fshowtimebd.com%2Fkachajal%2Fimages%2Fmovie-slider%2FSynthetic_(2026)_WEB-DL.jpg",
       "year": "2026",
       "views": "1.2 GB",
@@ -112,7 +117,8 @@
       "accentHex": "#E11D48",
       "isLiveFetched": true,
       "isNew": true,
-      "firstSeenAt": 1798306199769
+      "firstSeenAt": 1798306199769,
+      "playableDirect": true
     },
     {
       "id": "live-site-showtime-f63317ca",
@@ -122,7 +128,7 @@
       "siteId": "site-showtime",
       "serverName": "Showtime BD",
       "url": "http://showtimebd.com/movie/SingleMovie/88784",
-      "downloadUrl": "http://showtimebd.com/movie/Download/88784",
+      "downloadUrl": "http://10.100.100.10:89/spring_2026/MOVIE%20COLLECTION/Hollywood%20Movies/Killeidoscope%20(2026)%20WEB-DL.mp4",
       "posterUrl": "/api/catalog/poster?url=http%3A%2F%2Fshowtimebd.com%2Fkachajal%2Fimages%2Fmovie-slider%2FKilleidoscope_(2026)_WEB-DL.jpg",
       "year": "2026",
       "views": "1.15 GB",
@@ -131,7 +137,8 @@
       "accentHex": "#E11D48",
       "isLiveFetched": true,
       "isNew": true,
-      "firstSeenAt": 1798306198769
+      "firstSeenAt": 1798306198769,
+      "playableDirect": true
     },
     {
       "id": "live-site-showtime-b3e673fe",
@@ -141,7 +148,7 @@
       "siteId": "site-showtime",
       "serverName": "Showtime BD",
       "url": "http://showtimebd.com/movie/SingleMovie/88783",
-      "downloadUrl": "http://showtimebd.com/movie/Download/88783",
+      "downloadUrl": "http://10.100.100.10:89/spring_2026/MOVIE%20COLLECTION/Foreign%20Language%20Movies/Mission:%20Cross%202%20(2026)%20WEB-DL.mp4",
       "posterUrl": "/api/catalog/poster?url=http%3A%2F%2Fshowtimebd.com%2Fkachajal%2Fimages%2Fmovie-slider%2FMission%3A_Cross_2_(2026)_WEB-DL.jpg",
       "year": "2026",
       "views": "2.1 GB",
@@ -150,7 +157,8 @@
       "accentHex": "#E11D48",
       "isLiveFetched": true,
       "isNew": true,
-      "firstSeenAt": 1798306197769
+      "firstSeenAt": 1798306197769,
+      "playableDirect": true
     },
     {
       "id": "live-site-showtime-1bdb2e5f",
@@ -160,7 +168,7 @@
       "siteId": "site-showtime",
       "serverName": "Showtime BD",
       "url": "http://showtimebd.com/movie/SingleMovie/88782",
-      "downloadUrl": "http://showtimebd.com/movie/Download/88782",
+      "downloadUrl": "http://10.100.100.10:89/spring_2026/MOVIE%20COLLECTION/Hollywood%20Movies/It%20Hunts%20(2026)%20WEB-DL.mp4",
       "posterUrl": "/api/catalog/poster?url=http%3A%2F%2Fshowtimebd.com%2Fkachajal%2Fimages%2Fmovie-slider%2FIt_Hunts_(2026)_WEB-DL.jpg",
       "year": "2026",
       "views": "1.65 GB",
@@ -169,7 +177,8 @@
       "accentHex": "#E11D48",
       "isLiveFetched": true,
       "isNew": true,
-      "firstSeenAt": 1798306196769
+      "firstSeenAt": 1798306196769,
+      "playableDirect": true
     },
     {
       "id": "live-site-showtime-1811590c",
@@ -179,7 +188,7 @@
       "siteId": "site-showtime",
       "serverName": "Showtime BD",
       "url": "http://showtimebd.com/movie/SingleMovie/88781",
-      "downloadUrl": "http://showtimebd.com/movie/Download/88781",
+      "downloadUrl": "http://10.100.100.10:89/spring_2026/MOVIE%20COLLECTION/Foreign%20Language%20Movies/God%20Skin%20(2026)%20WEB-DL.mp4",
       "posterUrl": "/api/catalog/poster?url=http%3A%2F%2Fshowtimebd.com%2Fkachajal%2Fimages%2Fmovie-slider%2FGod_Skin_(2026)_WEB-DL.png",
       "year": "2026",
       "views": "1.15 GB",
@@ -188,7 +197,8 @@
       "accentHex": "#E11D48",
       "isLiveFetched": true,
       "isNew": true,
-      "firstSeenAt": 1798306195769
+      "firstSeenAt": 1798306195769,
+      "playableDirect": true
     },
     {
       "id": "live-site-showtime-030e67f1",
@@ -198,7 +208,7 @@
       "siteId": "site-showtime",
       "serverName": "Showtime BD",
       "url": "http://showtimebd.com/movie/SingleMovie/88780",
-      "downloadUrl": "http://showtimebd.com/movie/Download/88780",
+      "downloadUrl": "http://10.100.100.10:89/spring_2026/MOVIE%20COLLECTION/Hollywood%20Movies/Goblin%20II%20(2026)%20WEB-DL.mp4",
       "posterUrl": "/api/catalog/poster?url=http%3A%2F%2Fshowtimebd.com%2Fkachajal%2Fimages%2Fmovie-slider%2FGoblin_II_(2026)_WEB-DL.jpg",
       "year": "2026",
       "views": "1.4 GB",
@@ -207,7 +217,8 @@
       "accentHex": "#E11D48",
       "isLiveFetched": true,
       "isNew": true,
-      "firstSeenAt": 1798306194769
+      "firstSeenAt": 1798306194769,
+      "playableDirect": true
     },
     {
       "id": "live-site-showtime-760bb3c6",
@@ -217,7 +228,7 @@
       "siteId": "site-showtime",
       "serverName": "Showtime BD",
       "url": "http://showtimebd.com/movie/SingleMovie/88779",
-      "downloadUrl": "http://showtimebd.com/movie/Download/88779",
+      "downloadUrl": "http://10.100.100.10:89/spring_2026/MOVIE%20COLLECTION/Hollywood%20Movies/Ghost%20Soldier%20(2026)%20WEB-DL.mp4",
       "posterUrl": "/api/catalog/poster?url=http%3A%2F%2Fshowtimebd.com%2Fkachajal%2Fimages%2Fmovie-slider%2FGhost_Soldier_(2026)_WEB-DL.jpg",
       "year": "2026",
       "views": "1.65 GB",
@@ -226,7 +237,8 @@
       "accentHex": "#E11D48",
       "isLiveFetched": true,
       "isNew": true,
-      "firstSeenAt": 1798306193769
+      "firstSeenAt": 1798306193769,
+      "playableDirect": true
     },
     {
       "id": "live-site-showtime-30f978fb",
@@ -236,7 +248,7 @@
       "siteId": "site-showtime",
       "serverName": "Showtime BD",
       "url": "http://showtimebd.com/movie/SingleMovie/88778",
-      "downloadUrl": "http://showtimebd.com/movie/Download/88778",
+      "downloadUrl": "http://10.100.100.10:89/spring_2026/MOVIE%20COLLECTION/Foreign%20Language%20Movies/Fatherland%20(2026)%20WEB-DL.mp4",
       "posterUrl": "/api/catalog/poster?url=http%3A%2F%2Fshowtimebd.com%2Fkachajal%2Fimages%2Fmovie-slider%2FFatherland_(2026)_WEB-DL.jpg",
       "year": "2026",
       "views": "1.55 GB",
@@ -245,7 +257,8 @@
       "accentHex": "#E11D48",
       "isLiveFetched": true,
       "isNew": true,
-      "firstSeenAt": 1798306192769
+      "firstSeenAt": 1798306192769,
+      "playableDirect": true
     },
     {
       "id": "live-site-showtime-4bc185d0",
@@ -255,7 +268,7 @@
       "siteId": "site-showtime",
       "serverName": "Showtime BD",
       "url": "http://showtimebd.com/movie/SingleMovie/88777",
-      "downloadUrl": "http://showtimebd.com/movie/Download/88777",
+      "downloadUrl": "http://10.100.100.10:89/spring_2026/MOVIE%20COLLECTION/Hollywood%20Movies/Electric%20Feel%20(2026)%20WEB-DL.mp4",
       "posterUrl": "/api/catalog/poster?url=http%3A%2F%2Fshowtimebd.com%2Fkachajal%2Fimages%2Fmovie-slider%2FElectric_Feel_(2026)_WEB-DL.jpg",
       "year": "2026",
       "views": "1.7 GB",
@@ -264,7 +277,8 @@
       "accentHex": "#E11D48",
       "isLiveFetched": true,
       "isNew": true,
-      "firstSeenAt": 1798306191769
+      "firstSeenAt": 1798306191769,
+      "playableDirect": true
     },
     {
       "id": "live-site-showtime-51375c78",
@@ -274,7 +288,7 @@
       "siteId": "site-showtime",
       "serverName": "Showtime BD",
       "url": "http://showtimebd.com/movie/SingleMovie/88776",
-      "downloadUrl": "http://showtimebd.com/movie/Download/88776",
+      "downloadUrl": "http://10.100.100.10:89/spring_2026/MOVIE%20COLLECTION/Hollywood%20Movies/Don't%20Say%20Nothing%20(2026)%20WEB-DL.mp4",
       "posterUrl": "/api/catalog/poster?url=http%3A%2F%2Fshowtimebd.com%2Fkachajal%2Fimages%2Fmovie-slider%2FDont_Say_Nothing_(2026)_WEB-DL.jpg",
       "year": "2026",
       "views": "1.55 GB",
@@ -283,7 +297,8 @@
       "accentHex": "#E11D48",
       "isLiveFetched": true,
       "isNew": true,
-      "firstSeenAt": 1798306190769
+      "firstSeenAt": 1798306190769,
+      "playableDirect": true
     },
     {
       "id": "live-site-showtime-678bbd87",
@@ -293,7 +308,7 @@
       "siteId": "site-showtime",
       "serverName": "Showtime BD",
       "url": "http://showtimebd.com/movie/SingleMovie/88775",
-      "downloadUrl": "http://showtimebd.com/movie/Download/88775",
+      "downloadUrl": "http://10.100.100.10:89/spring_2026/MOVIE%20COLLECTION/Hollywood%20Movies/Dependent%20(2026)%20WEB-DL.mp4",
       "posterUrl": "/api/catalog/poster?url=http%3A%2F%2Fshowtimebd.com%2Fkachajal%2Fimages%2Fmovie-slider%2FDependent_(2026)_WEB-DL.jpg",
       "year": "2026",
       "views": "1.35 GB",
@@ -302,7 +317,8 @@
       "accentHex": "#E11D48",
       "isLiveFetched": true,
       "isNew": true,
-      "firstSeenAt": 1798306189769
+      "firstSeenAt": 1798306189769,
+      "playableDirect": true
     },
     {
       "id": "live-site-showtime-17a0027d",
@@ -312,7 +328,7 @@
       "siteId": "site-showtime",
       "serverName": "Showtime BD",
       "url": "http://showtimebd.com/movie/SingleMovie/88774",
-      "downloadUrl": "http://showtimebd.com/movie/Download/88774",
+      "downloadUrl": "http://10.100.100.10:89/spring_2026/MOVIE%20COLLECTION/Hollywood%20Movies/Crossfire%20(2026)%20WEB-DL.mp4",
       "posterUrl": "/api/catalog/poster?url=http%3A%2F%2Fshowtimebd.com%2Fkachajal%2Fimages%2Fmovie-slider%2FCrossfire_(2026)_WEB-DL.png",
       "year": "2026",
       "views": "920 MB",
@@ -321,7 +337,8 @@
       "accentHex": "#E11D48",
       "isLiveFetched": true,
       "isNew": true,
-      "firstSeenAt": 1798306188769
+      "firstSeenAt": 1798306188769,
+      "playableDirect": true
     },
     {
       "id": "live-site-showtime-91dc9d86",
@@ -331,7 +348,7 @@
       "siteId": "site-showtime",
       "serverName": "Showtime BD",
       "url": "http://showtimebd.com/movie/SingleMovie/88773",
-      "downloadUrl": "http://showtimebd.com/movie/Download/88773",
+      "downloadUrl": "http://10.100.100.10:89/spring_2026/MOVIE%20COLLECTION/Hollywood%20Movies/After%20Dark%20(2026)%20WEB-DL.mp4",
       "posterUrl": "/api/catalog/poster?url=http%3A%2F%2Fshowtimebd.com%2Fkachajal%2Fimages%2Fmovie-slider%2FAfter_Dark_(2026)_WEB-DL.jpg",
       "year": "2026",
       "views": "1.05 GB",
@@ -340,7 +357,8 @@
       "accentHex": "#E11D48",
       "isLiveFetched": true,
       "isNew": true,
-      "firstSeenAt": 1798306187769
+      "firstSeenAt": 1798306187769,
+      "playableDirect": true
     },
     {
       "id": "live-site-showtime-eacf1fc0",
@@ -350,7 +368,7 @@
       "siteId": "site-showtime",
       "serverName": "Showtime BD",
       "url": "http://showtimebd.com/movie/SingleMovie/88772",
-      "downloadUrl": "http://showtimebd.com/movie/Download/88772",
+      "downloadUrl": "http://10.100.100.10:89/spring_2026/MOVIE%20COLLECTION/Foreign%20Language%20Movies/Atlas%20of%20the%20Universe%20(2026)%20WEB-DL.mp4",
       "posterUrl": "/api/catalog/poster?url=http%3A%2F%2Fshowtimebd.com%2Fkachajal%2Fimages%2Fmovie-slider%2FAtlas_of_the_Universe_(2026)_WEB-DL.jpg",
       "year": "2026",
       "views": "1.35 GB",
@@ -359,7 +377,8 @@
       "accentHex": "#E11D48",
       "isLiveFetched": true,
       "isNew": true,
-      "firstSeenAt": 1798306186769
+      "firstSeenAt": 1798306186769,
+      "playableDirect": true
     },
     {
       "id": "live-site-showtime-826952fd",
@@ -376,7 +395,9 @@
       "accentHex": "#F97316",
       "isLiveFetched": true,
       "isNew": true,
-      "firstSeenAt": 1798306108261
+      "firstSeenAt": 1798306108261,
+      "downloadUrl": "http://10.100.100.13/data1/1.Upload/Movies%20(2026)/2.Hindi%20Movies/King%20(2026)%20HDRip.mkv",
+      "playableDirect": true
     },
     {
       "id": "live-site-showtime-0ec6edc9",
@@ -393,7 +414,9 @@
       "accentHex": "#F97316",
       "isLiveFetched": true,
       "isNew": true,
-      "firstSeenAt": 1798306107261
+      "firstSeenAt": 1798306107261,
+      "downloadUrl": "http://10.100.100.13/data1/1.Upload/Movies%20(2026)/4.South%20Indian%20Movies/Aakasamlo%20Oka%20Tara%20(2026)%20Hindi%20Dubbed%20WEB-DL.mkv",
+      "playableDirect": true
     },
     {
       "id": "live-site-showtime-aca6b060",
@@ -411,7 +434,9 @@
       "accentHex": "#DC2626",
       "isLiveFetched": true,
       "isNew": true,
-      "firstSeenAt": 1798306088261
+      "firstSeenAt": 1798306088261,
+      "downloadUrl": "http://10.100.100.13/data1/1.Upload/Movies%20(2026)/2.Hindi%20Movies/Nakhrewaalii%20(2026)%20WEB-DL.mkv",
+      "playableDirect": true
     },
     {
       "id": "live-site-showtime-5dd347ff",
@@ -429,7 +454,9 @@
       "accentHex": "#DC2626",
       "isLiveFetched": true,
       "isNew": true,
-      "firstSeenAt": 1798306087261
+      "firstSeenAt": 1798306087261,
+      "downloadUrl": "http://10.100.100.13/data1/1.Upload/Movies%20(2026)/2.Hindi%20Movies/Haiwaan%20(2026)%20WEB-DL.mkv",
+      "playableDirect": true
     },
     {
       "id": "live-site-showtime-30c9aa4f",
@@ -447,7 +474,9 @@
       "accentHex": "#F97316",
       "isLiveFetched": true,
       "isNew": true,
-      "firstSeenAt": 1798306085261
+      "firstSeenAt": 1798306085261,
+      "downloadUrl": "http://10.100.100.13/data1/1.Upload/Movies%20(2026)/4.South%20Indian%20Movies/Lambodhara%202.0%20(2026)%20Hindi%20Dubbed%20WEB-DL.mkv",
+      "playableDirect": true
     },
     {
       "id": "live-site-showtime-c78fa6ba",
@@ -465,7 +494,9 @@
       "accentHex": "#F97316",
       "isLiveFetched": true,
       "isNew": true,
-      "firstSeenAt": 1798306084261
+      "firstSeenAt": 1798306084261,
+      "downloadUrl": "http://10.100.100.13/data1/1.Upload/Movies%20(2026)/4.South%20Indian%20Movies/Cosmic%20Samson%20(2026)%20Hindi%20Dubbed%20WEB-DL.mkv",
+      "playableDirect": true
     },
     {
       "id": "live-site-showtime-74c67cba",
@@ -482,7 +513,9 @@
       "accentHex": "#F97316",
       "isLiveFetched": true,
       "isNew": true,
-      "firstSeenAt": 1798118014975
+      "firstSeenAt": 1798118014975,
+      "downloadUrl": "http://10.100.100.13/data1/1.Upload/Movies%20(2026)/1.English%20Movies/The%20Further%20Mis-Adventures%20of%20Cliff%20Booth%20(2026)%20WEB-DL.mp4",
+      "playableDirect": true
     },
     {
       "id": "live-site-showtime-7180048b",
@@ -499,7 +532,9 @@
       "accentHex": "#F97316",
       "isLiveFetched": true,
       "isNew": true,
-      "firstSeenAt": 1798118013975
+      "firstSeenAt": 1798118013975,
+      "downloadUrl": "http://10.100.100.13/data1/1.Upload/Movies%20(2026)/2.Hindi%20Movies/Adhure%20Hum%20Adhure%20Tum%20(2026)%20WEB-DL.mkv",
+      "playableDirect": true
     },
     {
       "id": "live-site-showtime-732b1ab5",
@@ -516,7 +551,9 @@
       "accentHex": "#F97316",
       "isLiveFetched": true,
       "isNew": true,
-      "firstSeenAt": 1798118012975
+      "firstSeenAt": 1798118012975,
+      "downloadUrl": "http://10.100.100.13/data1/1.Upload/Movies%20(2026)/2.Hindi%20Movies/Pehla%20Pyaar%20Doosri%20Baar%20(2026)%20WEB-DL.mkv",
+      "playableDirect": true
     },
     {
       "id": "live-site-showtime-ffadbb7a",
@@ -534,7 +571,9 @@
       "accentHex": "#DC2626",
       "isLiveFetched": true,
       "isNew": true,
-      "firstSeenAt": 1798117992975
+      "firstSeenAt": 1798117992975,
+      "downloadUrl": "http://10.100.100.13/data1/1.Upload/Movies%20(2026)/2.Hindi%20Movies/Doosra%20(2026)%20WEB-DL.mkv",
+      "playableDirect": true
     },
     {
       "id": "live-site-showtime-2613cc7b",
@@ -552,7 +591,9 @@
       "accentHex": "#F97316",
       "isLiveFetched": true,
       "isNew": true,
-      "firstSeenAt": 1798117991975
+      "firstSeenAt": 1798117991975,
+      "downloadUrl": "http://10.100.100.13/data1/1.Upload/Movies%20(2026)/4.South%20Indian%20Movies/Pluto%20(2026)%20Hindi%20Dubbed%20WEB-DL.mkv",
+      "playableDirect": true
     },
     {
       "id": "live-site-showtime-a3d6ce1a",
@@ -570,7 +611,9 @@
       "accentHex": "#F97316",
       "isLiveFetched": true,
       "isNew": true,
-      "firstSeenAt": 1798117990975
+      "firstSeenAt": 1798117990975,
+      "downloadUrl": "http://10.100.100.13/data1/1.Upload/Movies%20(2026)/4.South%20Indian%20Movies/Hail%20Mary%20(2026)%20Hindi%20Dubbed%20WEB-DL.mkv",
+      "playableDirect": true
     },
     {
       "id": "live-site-showtime-215bdacc",
@@ -588,7 +631,9 @@
       "accentHex": "#F97316",
       "isLiveFetched": true,
       "isNew": true,
-      "firstSeenAt": 1798117989975
+      "firstSeenAt": 1798117989975,
+      "downloadUrl": "http://10.100.100.13/data1/1.Upload/Movies%20(2026)/4.South%20Indian%20Movies/G.O.A.T%20(2026)%20Hindi%20Dubbed%20WEB-DL.mkv",
+      "playableDirect": true
     },
     {
       "id": "live-site-showtime-87e12c48",
@@ -606,7 +651,9 @@
       "accentHex": "#F97316",
       "isLiveFetched": true,
       "isNew": true,
-      "firstSeenAt": 1798117962975
+      "firstSeenAt": 1798117962975,
+      "downloadUrl": "http://10.100.100.13/data1/1.Upload/3.Complete%20TV%20Series/3.Foreign%20Series/The%20Substitute%20Season%201%20Hindi%20Dubbed/The.Substitute.S01E01.720p.WEB-DL.Hindi.2.0-Korean.2.0.ESub.x264-HDHub4u.Ag.mkv",
+      "playableDirect": true
     },
     {
       "id": "live-site-showtime-8d030dc6",
@@ -623,7 +670,9 @@
       "accentHex": "#F97316",
       "isLiveFetched": true,
       "isNew": true,
-      "firstSeenAt": 1798022293154
+      "firstSeenAt": 1798022293154,
+      "downloadUrl": "http://10.100.100.13/data1/1.Upload/Movies%20(2026)/2.Hindi%20Movies/Tu%20Hai%20Meri%20Kiran%20(2026)%20WEB-DL.mkv",
+      "playableDirect": true
     },
     {
       "id": "live-site-showtime-e18297cd",
@@ -640,7 +689,9 @@
       "accentHex": "#F97316",
       "isLiveFetched": true,
       "isNew": true,
-      "firstSeenAt": 1798022292154
+      "firstSeenAt": 1798022292154,
+      "downloadUrl": "http://10.100.100.13/data1/1.Upload/Movies%20(2026)/3.Animation%20Movies/Ray%20Gunn%20(2026)%20WEB-DL.mp4",
+      "playableDirect": true
     },
     {
       "id": "live-site-showtime-8cbd7a8e",
@@ -657,7 +708,9 @@
       "accentHex": "#F97316",
       "isLiveFetched": true,
       "isNew": false,
-      "firstSeenAt": 1798022291154
+      "firstSeenAt": 1798022291154,
+      "downloadUrl": "http://10.100.100.13/data1/1.Upload/Movies%20(2026)/2.Hindi%20Movies/Bandaa%20Singh%20Chaudhary%20(2026)%20WEB-DL.mkv",
+      "playableDirect": true
     },
     {
       "id": "live-site-showtime-ac2c038b",
@@ -674,7 +727,9 @@
       "accentHex": "#F97316",
       "isLiveFetched": true,
       "isNew": false,
-      "firstSeenAt": 1798022290154
+      "firstSeenAt": 1798022290154,
+      "downloadUrl": "http://10.100.100.12/data1/MOVIE%20COLLECTION/HINDI/2026/Ramayana%20(2026)%20WEB-DL.mkv",
+      "playableDirect": true
     },
     {
       "id": "live-site-showtime-43b0c4a6",
@@ -692,7 +747,9 @@
       "accentHex": "#F97316",
       "isLiveFetched": true,
       "isNew": false,
-      "firstSeenAt": 1798022288154
+      "firstSeenAt": 1798022288154,
+      "downloadUrl": "http://10.100.100.12/data1/TVSERIES/HINDISERIES/Call%20Me%20Bae%20Season%202/MovieLinkBD.com%20-%20Call.Me.Bae.S02E01.720p.Hindi.AAC.WEB-DL.h264.ESub.mkv",
+      "playableDirect": true
     },
     {
       "id": "live-site-showtime-60969e9b",
@@ -710,7 +767,9 @@
       "accentHex": "#F97316",
       "isLiveFetched": true,
       "isNew": true,
-      "firstSeenAt": 1798022285154
+      "firstSeenAt": 1798022285154,
+      "downloadUrl": "http://10.100.100.12/data1/MOVIE%20COLLECTION/HINDI/2026/Udta%20Teer%20(2026)%20WEB-DL.mkv",
+      "playableDirect": true
     },
     {
       "id": "live-site-showtime-4b090aae",
@@ -728,7 +787,9 @@
       "accentHex": "#F97316",
       "isLiveFetched": true,
       "isNew": true,
-      "firstSeenAt": 1798022284154
+      "firstSeenAt": 1798022284154,
+      "downloadUrl": "http://10.100.100.12/data1/MOVIE%20COLLECTION/ENGLISH/2026/Avengers:%20Doomsday%20(2026)%20HDTC.mkv",
+      "playableDirect": true
     },
     {
       "id": "live-site-showtime-6f7d2989",
@@ -746,7 +807,9 @@
       "accentHex": "#F97316",
       "isLiveFetched": true,
       "isNew": true,
-      "firstSeenAt": 1798022281154
+      "firstSeenAt": 1798022281154,
+      "downloadUrl": "http://10.100.100.13/data1/1.Upload/Movies%20(2026)/4.South%20Indian%20Movies/Scene%20(2026)%20Hindi%20Dubbed%20WEB-DL.mkv",
+      "playableDirect": true
     },
     {
       "id": "live-site-showtime-bb3edebc",
@@ -764,7 +827,9 @@
       "accentHex": "#F97316",
       "isLiveFetched": true,
       "isNew": true,
-      "firstSeenAt": 1798022280154
+      "firstSeenAt": 1798022280154,
+      "downloadUrl": "http://10.100.100.13/data1/1.Upload/Movies%20(2026)/2.Hindi%20Movies/Maatrubhumi:%20May%20War%20Rest%20in%20Peace%20(2026)%20CAMRip.mkv",
+      "playableDirect": true
     },
     {
       "id": "live-site-showtime-23885566",
@@ -782,7 +847,9 @@
       "accentHex": "#F97316",
       "isLiveFetched": true,
       "isNew": false,
-      "firstSeenAt": 1798022266154
+      "firstSeenAt": 1798022266154,
+      "downloadUrl": "http://10.100.100.10:89/disk2018/1.%20June%202018/12%20June/Tumi%20Je%20Amar%20(2018)%20HDRip.mp4",
+      "playableDirect": true
     },
     {
       "id": "live-site-showtime-a3546fbc",
@@ -800,7 +867,9 @@
       "accentHex": "#F97316",
       "isLiveFetched": true,
       "isNew": false,
-      "firstSeenAt": 1798022265154
+      "firstSeenAt": 1798022265154,
+      "downloadUrl": "http://10.100.100.10:89/disk2018/1.%20June%202018/10%20June/Dupur%20Thakurpo%202%20(2018).mp4",
+      "playableDirect": true
     },
     {
       "id": "live-site-showtime-9214f249",
@@ -818,7 +887,9 @@
       "accentHex": "#F97316",
       "isLiveFetched": true,
       "isNew": false,
-      "firstSeenAt": 1798022264154
+      "firstSeenAt": 1798022264154,
+      "downloadUrl": "http://10.100.100.10:89/disk2018/17%20April%202018/Mone%20Pore%20Aajo%20Shei%20Din%20(2018)%20HDRip.mp4",
+      "playableDirect": true
     },
     {
       "id": "live-site-showtime-1adcf3c9",
@@ -836,7 +907,9 @@
       "accentHex": "#F97316",
       "isLiveFetched": true,
       "isNew": false,
-      "firstSeenAt": 1798022263154
+      "firstSeenAt": 1798022263154,
+      "downloadUrl": "http://10.100.100.10:89/disk2018/15%20April%202018/Tin%20Murtir%20Avijan%20(2018)%20WEBHD.mkv",
+      "playableDirect": true
     },
     {
       "id": "live-site-showtime-29e19ccb",
@@ -854,7 +927,9 @@
       "accentHex": "#F97316",
       "isLiveFetched": true,
       "isNew": false,
-      "firstSeenAt": 1798022262154
+      "firstSeenAt": 1798022262154,
+      "downloadUrl": "http://10.100.100.10:89/disk2018/15%20April%202018/Kichu%20Na%20Bola%20Kotha%20(2018)%20WEBHD.mp4",
+      "playableDirect": true
     },
     {
       "id": "live-site-showtime-bcd16b3e",
@@ -872,7 +947,9 @@
       "accentHex": "#F97316",
       "isLiveFetched": true,
       "isNew": false,
-      "firstSeenAt": 1798022261154
+      "firstSeenAt": 1798022261154,
+      "downloadUrl": "http://10.100.100.10:89/disk2018/2%20April%202018/Chitrokar%20The%20Last%20Mural%20(2018)%20HDRip.mp4",
+      "playableDirect": true
     },
     {
       "id": "live-site-showtime-5f6d652e",
@@ -890,7 +967,9 @@
       "accentHex": "#F97316",
       "isLiveFetched": true,
       "isNew": false,
-      "firstSeenAt": 1798022260154
+      "firstSeenAt": 1798022260154,
+      "downloadUrl": "http://10.100.100.10:89/others/Bangla%20Natok/2016/Char%20Dukone%20%20Aat%20(2016)%20WEBRiP.mp4",
+      "playableDirect": true
     },
     {
       "id": "live-site-showtime-cd83dc98",
@@ -908,7 +987,9 @@
       "accentHex": "#F97316",
       "isLiveFetched": true,
       "isNew": false,
-      "firstSeenAt": 1798022259154
+      "firstSeenAt": 1798022259154,
+      "downloadUrl": "http://10.100.100.10:89/others/Bangla%20Natok/2015/Amriter%20Faad%20(2015)/Amriter%20Faad%20(2015).mp4",
+      "playableDirect": true
     },
     {
       "id": "live-site-showtime-424e487e",
@@ -926,7 +1007,9 @@
       "accentHex": "#F97316",
       "isLiveFetched": true,
       "isNew": false,
-      "firstSeenAt": 1798022258154
+      "firstSeenAt": 1798022258154,
+      "downloadUrl": "http://10.100.100.10:89/others/Bangla%20Natok/2015/Mehman%20(2015)/Mehman%20(2015).mp4",
+      "playableDirect": true
     },
     {
       "id": "live-site-showtime-d9136132",
@@ -944,7 +1027,9 @@
       "accentHex": "#F97316",
       "isLiveFetched": true,
       "isNew": false,
-      "firstSeenAt": 1798022257154
+      "firstSeenAt": 1798022257154,
+      "downloadUrl": "http://10.100.100.10:89/others/Bangla%20Natok/2015/Free%20Kick%20(2015)/Free%20Kick%20(2015).mp4",
+      "playableDirect": true
     },
     {
       "id": "live-site-showtime-497f636b",
@@ -962,7 +1047,9 @@
       "accentHex": "#F97316",
       "isLiveFetched": true,
       "isNew": false,
-      "firstSeenAt": 1798022256154
+      "firstSeenAt": 1798022256154,
+      "downloadUrl": "http://10.100.100.10:89/others/Bangla%20Natok/2014/Ucho%20Madomik%20Somadan%20(2014)/Ucho%20Madomik%20Somadan%20(2014).mp4",
+      "playableDirect": true
     },
     {
       "id": "live-site-showtime-93bada90",
@@ -980,7 +1067,9 @@
       "accentHex": "#F97316",
       "isLiveFetched": true,
       "isNew": false,
-      "firstSeenAt": 1798022255154
+      "firstSeenAt": 1798022255154,
+      "downloadUrl": "http://10.100.100.10:89/others/Bangla%20Natok/2014/Selfie%20(2014)/Selfie%20(2014).mp4",
+      "playableDirect": true
     },
     {
       "id": "live-site-showtime-3764b696",
@@ -998,7 +1087,9 @@
       "accentHex": "#F97316",
       "isLiveFetched": true,
       "isNew": false,
-      "firstSeenAt": 1798022254154
+      "firstSeenAt": 1798022254154,
+      "downloadUrl": "http://10.100.100.13/data1/1.Upload/Movies%20(2026)/5.Foreign%20Movies/La%20Gradiva%20(2026)%20WEB-DL.mp4",
+      "playableDirect": true
     },
     {
       "id": "live-site-showtime-c4fff0c8",
@@ -1016,7 +1107,9 @@
       "accentHex": "#F97316",
       "isLiveFetched": true,
       "isNew": false,
-      "firstSeenAt": 1798022253154
+      "firstSeenAt": 1798022253154,
+      "downloadUrl": "http://10.100.100.13/data1/1.Upload/Movies%20(2026)/5.Foreign%20Movies/Crappy%20Birthday%20to%20You%20(2026)%20WEB-DL.mp4",
+      "playableDirect": true
     },
     {
       "id": "live-site-showtime-016a649f",
@@ -1034,7 +1127,9 @@
       "accentHex": "#F97316",
       "isLiveFetched": true,
       "isNew": false,
-      "firstSeenAt": 1798022248154
+      "firstSeenAt": 1798022248154,
+      "downloadUrl": "http://10.100.100.13/data1/1.Upload/Movies%20(2026)/3.Animation%20Movies/The%20Cat%20in%20the%20Hat%20(2026)%20WEB-DL.mp4",
+      "playableDirect": true
     },
     {
       "id": "live-site-showtime-9ab43d19",
@@ -1052,7 +1147,9 @@
       "accentHex": "#F97316",
       "isLiveFetched": true,
       "isNew": false,
-      "firstSeenAt": 1798022247154
+      "firstSeenAt": 1798022247154,
+      "downloadUrl": "http://10.100.100.13/data1/1.Upload/Movies%20(2026)/3.Animation%20Movies/Chimney%20Town:%20Frozen%20in%20Time%20(2026)%20WEB-DL.mp4",
+      "playableDirect": true
     },
     {
       "id": "live-site-showtime-6c37aa36",
@@ -1070,7 +1167,9 @@
       "accentHex": "#F97316",
       "isLiveFetched": true,
       "isNew": false,
-      "firstSeenAt": 1798022246154
+      "firstSeenAt": 1798022246154,
+      "downloadUrl": "http://10.100.100.13/data1/1.Upload/Movies%20(2026)/3.Animation%20Movies/Wildwood%20(2026)%20WEB-DL.mp4",
+      "playableDirect": true
     },
     {
       "id": "live-site-showtime-ceb1a7be",
@@ -1088,7 +1187,9 @@
       "accentHex": "#F97316",
       "isLiveFetched": true,
       "isNew": false,
-      "firstSeenAt": 1798022245154
+      "firstSeenAt": 1798022245154,
+      "downloadUrl": "http://10.100.100.12/data2/Movies/6.Animation.movies/Rainbow%20on%20Mars%20(2026)%20WEB-DL.mp4",
+      "playableDirect": true
     },
     {
       "id": "live-site-showtime-12535558",
@@ -1106,7 +1207,9 @@
       "accentHex": "#F97316",
       "isLiveFetched": true,
       "isNew": false,
-      "firstSeenAt": 1798022244154
+      "firstSeenAt": 1798022244154,
+      "downloadUrl": "http://10.100.100.12/data2/Movies/6.Animation.movies/Steps%20(2026)%20WEB-DL.mp4",
+      "playableDirect": true
     },
     {
       "id": "live-site-showtime-f8f96dd1",
@@ -1124,7 +1227,9 @@
       "accentHex": "#F97316",
       "isLiveFetched": true,
       "isNew": false,
-      "firstSeenAt": 1798022243154
+      "firstSeenAt": 1798022243154,
+      "downloadUrl": "http://10.100.100.13/data1/1.Upload/3.Complete%20TV%20Series/2.English%20Series/Unaccustomed%20Earth%20Season%201%20Hindi%20Dubbed/Unaccustomed.Earth.S01E01.720p.WEB-DL.Hindi.5.1-English.5.1.ESub.x264-HDHub4u.Ag.mkv",
+      "playableDirect": true
     },
     {
       "id": "live-site-showtime-36b40bf8",
@@ -1142,7 +1247,9 @@
       "accentHex": "#F97316",
       "isLiveFetched": true,
       "isNew": false,
-      "firstSeenAt": 1798022242154
+      "firstSeenAt": 1798022242154,
+      "downloadUrl": "http://10.100.100.13/data1/1.Upload/3.Complete%20TV%20Series/3.Foreign%20Series/The%20December%20Breeze%20Season%201/The.December.Breeze.S01E01.Ceremony.1080p.NF.WEB-DL.English.AAC5.1-Es-419.AAC5.1.AV1-4kHdHub.Com.mkv",
+      "playableDirect": true
     },
     {
       "id": "live-site-showtime-10ef58a5",
@@ -1160,7 +1267,9 @@
       "accentHex": "#F97316",
       "isLiveFetched": true,
       "isNew": false,
-      "firstSeenAt": 1798022241154
+      "firstSeenAt": 1798022241154,
+      "downloadUrl": "http://10.100.100.13/data1/1.Upload/3.Complete%20TV%20Series/2.English%20Series/The%20Devil&#039;s%20Hour%20Season%203%20Hindi%20Dubbed/The.Devils.Hour.S03E01.720p.10Bit.WEB-DL.Hindi.5.1-English.HEVC.ESub.x265-HDHub4u.Ag.mkv",
+      "playableDirect": true
     },
     {
       "id": "live-site-showtime-da0f2a60",
@@ -1178,8 +1287,10 @@
       "accentHex": "#F97316",
       "isLiveFetched": true,
       "isNew": false,
-      "firstSeenAt": 1798022240154
+      "firstSeenAt": 1798022240154,
+      "downloadUrl": "http://10.100.100.13/data1/1.Upload/3.Complete%20TV%20Series/2.English%20Series/Trinity%20Season%201%20Hindi%20Dubbed/Trinity.S01E01.720p.WEB-DL.Hindi.5.1-English.5.1.ESub.x264-HDHub4u.Ag.mkv",
+      "playableDirect": true
     }
   ],
-  "seededAt": "2026-12-26T17:30:06.119Z"
+  "seededAt": "2026-12-26T17:59:11.549Z"
 }

@@ -3621,6 +3621,157 @@ async function startServer() {
     }
   });
 
+  // SSRF-safe allowlist for direct FTP video streaming proxy (registered sites + known direct stream nodes from catalog)
+  const isAllowedMediaStreamHost = (hostname: string): boolean => {
+    const h = hostname.toLowerCase().replace(/^www\./, '');
+    // Always block loopback, metadata & link-local SSRF targets
+    if (
+      h === 'localhost' ||
+      h === '127.0.0.1' ||
+      h === '::1' ||
+      h === '0.0.0.0' ||
+      h.startsWith('169.254.') ||
+      h.startsWith('127.')
+    ) {
+      return false;
+    }
+    if (isAllowedCatalogPageHost(h)) return true;
+    // Allow exact hosts already verified inside lastLiveCatalog direct downloadUrl entries
+    for (const item of lastLiveCatalog) {
+      if (!item.downloadUrl) continue;
+      try {
+        const dlHost = new URL(item.downloadUrl).hostname.toLowerCase().replace(/^www\./, '');
+        if (h === dlHost) return true;
+      } catch {
+        // ignore
+      }
+    }
+    return false;
+  };
+
+  const inferVideoContentType = (rawUrl: string, upstream?: string | null): string => {
+    const u = (upstream || '').split(';')[0].trim().toLowerCase();
+    if (u.startsWith('video/') || u.includes('mpegurl')) return u;
+    const p = rawUrl.split(/[?#]/)[0].toLowerCase();
+    if (p.endsWith('.mp4') || p.endsWith('.m4v')) return 'video/mp4';
+    if (p.endsWith('.webm')) return 'video/webm';
+    if (p.endsWith('.mkv')) return 'video/x-matroska';
+    if (p.endsWith('.m3u8')) return 'application/vnd.apple.mpegurl';
+    if (p.endsWith('.mov')) return 'video/quicktime';
+    if (p.endsWith('.avi')) return 'video/x-msvideo';
+    return 'application/octet-stream';
+  };
+
+  // Real HTTP 206 Range Streaming & Download Proxy so ANY registered FTP/movie file plays inside FanTa's own player
+  app.get('/api/catalog/stream', async (req, res) => {
+    const rawTarget = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+    const forceDownload = req.query.download === '1';
+    if (!rawTarget || !isSafeHttpUrl(rawTarget)) {
+      res.status(400).json({ ok: false, error: 'Valid http(s) media URL required.' });
+      return;
+    }
+    let parsed: URL;
+    try {
+      parsed = new URL(rawTarget);
+    } catch {
+      res.status(400).json({ ok: false, error: 'Invalid media URL.' });
+      return;
+    }
+    if (!isAllowedMediaStreamHost(parsed.hostname)) {
+      res.status(403).json({ ok: false, error: 'Media host is not allowed.' });
+      return;
+    }
+
+    const controller = new AbortController();
+    const onClose = () => controller.abort();
+    req.on('close', onClose);
+    const connectTimer = setTimeout(() => controller.abort(), 12000);
+
+    try {
+      const headers: Record<string, string> = {
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+        Referer: `${parsed.origin}/`,
+      };
+      const rangeHeader = typeof req.headers.range === 'string' ? req.headers.range : undefined;
+      if (rangeHeader && /^bytes=\d*-\d*$/i.test(rangeHeader.trim())) {
+        headers.Range = rangeHeader.trim();
+      }
+
+      const upstream = await fetch(parsed.toString(), {
+        method: 'GET',
+        redirect: 'follow',
+        signal: controller.signal,
+        headers,
+      });
+      clearTimeout(connectTimer);
+
+      // Re-verify final redirected host against SSRF allowlist
+      if (upstream.url) {
+        try {
+          const finalHost = new URL(upstream.url).hostname;
+          if (!isAllowedMediaStreamHost(finalHost)) {
+            try {
+              await upstream.body?.cancel();
+            } catch {
+              // ignore
+            }
+            res.status(403).json({ ok: false, error: 'Redirect target not allowed.' });
+            return;
+          }
+        } catch {
+          // ignore
+        }
+      }
+
+      if (!upstream.ok && upstream.status !== 206) {
+        try {
+          await upstream.body?.cancel();
+        } catch {
+          // ignore
+        }
+        res.status(upstream.status >= 400 ? upstream.status : 502).end();
+        return;
+      }
+
+      const contentType = inferVideoContentType(upstream.url || parsed.toString(), upstream.headers.get('content-type'));
+      res.status(upstream.status === 206 ? 206 : 200);
+      res.setHeader('Content-Type', contentType);
+      res.setHeader('Accept-Ranges', upstream.headers.get('accept-ranges') || 'bytes');
+      res.setHeader('Cache-Control', 'no-store');
+      const len = upstream.headers.get('content-length');
+      if (len) res.setHeader('Content-Length', len);
+      const cRange = upstream.headers.get('content-range');
+      if (cRange) res.setHeader('Content-Range', cRange);
+
+      if (forceDownload) {
+        const rawName = decodeURIComponent(parsed.pathname.split('/').pop() || 'fanta-movie.mp4')
+          .replace(/["\\\r\n]/g, '')
+          .slice(0, 120) || 'fanta-movie.mp4';
+        res.setHeader('Content-Disposition', `attachment; filename="${rawName}"`);
+      }
+
+      if (!upstream.body) {
+        res.end();
+        return;
+      }
+
+      const nodeStream = Readable.fromWeb(upstream.body as unknown as import('stream/web').ReadableStream);
+      nodeStream.on('error', () => {
+        if (!res.headersSent) res.status(502);
+        res.end();
+      });
+      nodeStream.pipe(res);
+    } catch {
+      clearTimeout(connectTimer);
+      if (!res.headersSent) {
+        res.status(502).json({ ok: false, error: 'Stream unreachable from server.' });
+      }
+    } finally {
+      req.off('close', onClose);
+    }
+  });
+
   // Server-side reachability check strictly for PUBLIC hosts (private BDIX IPs checked by browser directly)
   app.post('/api/check-public-urls', async (req, res) => {
     const urls = Array.isArray(req.body?.urls) ? req.body.urls.slice(0, 30) : [];

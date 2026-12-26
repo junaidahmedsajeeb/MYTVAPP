@@ -1,10 +1,7 @@
 import Hls from 'hls.js';
 import {
   AlertCircle,
-  Check,
-  Copy,
   Download,
-  ExternalLink,
   Maximize2,
   Minimize2,
   Pause,
@@ -36,8 +33,6 @@ interface ResolvedMediaPayload {
   size?: string;
   sources: ResolvedMediaSource[];
   downloadUrl?: string;
-  trailerEmbedUrl?: string;
-  blockedEmbed?: boolean;
   note?: string;
 }
 
@@ -66,27 +61,13 @@ function isDirectVideoFile(rawUrl: string): boolean {
   return /\.(mp4|m4v|webm|mkv|m3u8|avi|mov)(\?|$|#)/i.test(rawUrl);
 }
 
-function buildVlcIntentUrl(videoUrl: string): string {
-  try {
-    const parsed = new URL(videoUrl);
-    const scheme = parsed.protocol.replace(':', '');
-    if (scheme !== 'http' && scheme !== 'https') return videoUrl;
-    const isAndroid = typeof navigator !== 'undefined' && /android/i.test(navigator.userAgent);
-    if (!isAndroid) return videoUrl;
-    const withoutScheme = videoUrl.slice(scheme.length + 3);
-    return `intent://${withoutScheme}#Intent;scheme=${scheme};type=video/*;package=org.videolan.vlc;S.browser_fallback_url=${encodeURIComponent(
-      videoUrl
-    )};end`;
-  } catch {
-    return videoUrl;
-  }
+function toStreamProxyUrl(rawUrl: string, download = false): string {
+  return `/api/catalog/stream?url=${encodeURIComponent(rawUrl)}${download ? '&download=1' : ''}`;
 }
 
 export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
   item,
-  site,
   onClose,
-  onOpenPortalFallback,
 }) => {
   const viewportRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -96,6 +77,7 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
   const [loading, setLoading] = useState(false);
   const [resolved, setResolved] = useState<ResolvedMediaPayload | null>(null);
   const [selectedSourceIdx, setSelectedSourceIdx] = useState(0);
+  const [useProxyFallback, setUseProxyFallback] = useState(false);
   const [playbackError, setPlaybackError] = useState<string | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [isBuffering, setIsBuffering] = useState(false);
@@ -107,20 +89,24 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isCssLandscape, setIsCssLandscape] = useState(false);
   const [controlsVisible, setControlsVisible] = useState(true);
-  const [copiedUrl, setCopiedUrl] = useState(false);
 
   const sources = useMemo(() => resolved?.sources || [], [resolved]);
   const activeSource = sources[selectedSourceIdx] || sources[0] || null;
 
-  const downloadUrl = useMemo(() => {
+  const activePlaybackUrl = useMemo(() => {
+    if (!activeSource || !isSafeHttpUrl(activeSource.url)) return '';
+    return useProxyFallback ? toStreamProxyUrl(activeSource.url, false) : activeSource.url;
+  }, [activeSource, useProxyFallback]);
+
+  const directDownloadHref = useMemo(() => {
     const candidate = activeSource?.url || resolved?.downloadUrl || item?.downloadUrl || '';
     return candidate && isSafeHttpUrl(candidate) ? candidate : '';
   }, [activeSource, resolved, item]);
 
-  const vlcUrl = useMemo(() => {
-    const target = activeSource?.url || downloadUrl;
-    return target ? buildVlcIntentUrl(target) : '';
-  }, [activeSource, downloadUrl]);
+  const proxyDownloadHref = useMemo(() => {
+    if (!directDownloadHref) return '';
+    return toStreamProxyUrl(directDownloadHref, true);
+  }, [directDownloadHref]);
 
   const wakeControls = useCallback(() => {
     setControlsVisible(true);
@@ -133,12 +119,13 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
     }, 2800);
   }, []);
 
-  // Resolve direct playable video & download links on open
+  // Resolve real playable video link immediately (zero server roundtrip if already known!)
   useEffect(() => {
     if (!item) {
       setResolved(null);
       setPlaybackError(null);
       setSelectedSourceIdx(0);
+      setUseProxyFallback(false);
       setIsCssLandscape(false);
       return;
     }
@@ -146,6 +133,7 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
     let cancelled = false;
     setPlaybackError(null);
     setSelectedSourceIdx(0);
+    setUseProxyFallback(false);
     setCurrentTime(0);
     setDuration(0);
     setIsPlaying(false);
@@ -169,7 +157,7 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
         sources: [
           {
             url: directCandidate,
-            label: `${item.quality ? `${item.quality} · ` : ''}${fmt}`,
+            label: `${item.quality ? `${item.quality.replace(/\|/g, ' · ')} · ` : ''}${fmt}`,
             format: fmt,
             kind: fmt === 'M3U8' ? 'hls' : 'video',
             isBrowserFriendly: fmt === 'MP4' || fmt === 'M4V' || fmt === 'WEBM' || fmt === 'M3U8',
@@ -198,8 +186,8 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
           ok: false,
           pageUrl: item.url,
           sources: [],
-          downloadUrl: item.url,
-          note: 'Could not extract a direct video link right now. Use Download or Open Portal below.',
+          downloadUrl: item.downloadUrl || item.url,
+          note: 'Stream link could not be loaded right now. Use Download below or try again.',
         });
       })
       .finally(() => {
@@ -211,14 +199,14 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
     };
   }, [item]);
 
-  // Attach video source (HLS.js or native HTML5 video)
+  // Attach video source (HLS.js or native HTML5 video — direct first, automatic Range proxy fallback second)
   useEffect(() => {
     const video = videoRef.current;
     if (hlsRef.current) {
       hlsRef.current.destroy();
       hlsRef.current = null;
     }
-    if (!item || !video || !activeSource || !isSafeHttpUrl(activeSource.url)) {
+    if (!item || !video || !activeSource || !activePlaybackUrl) {
       return;
     }
 
@@ -227,8 +215,7 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
     setCurrentTime(0);
     setDuration(0);
 
-    const srcUrl = activeSource.url;
-    const isHls = activeSource.kind === 'hls' || /\.m3u8(\?|$|#)/i.test(srcUrl);
+    const isHls = activeSource.kind === 'hls' || /\.m3u8(\?|$|#)/i.test(activeSource.url);
 
     if (isHls && Hls.isSupported()) {
       const hls = new Hls({
@@ -237,7 +224,7 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
         maxBufferLength: 30,
       });
       hlsRef.current = hls;
-      hls.loadSource(srcUrl);
+      hls.loadSource(activePlaybackUrl);
       hls.attachMedia(video);
       hls.on(Hls.Events.MANIFEST_PARSED, () => {
         setIsBuffering(false);
@@ -245,10 +232,12 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
       });
       hls.on(Hls.Events.ERROR, (_e, data) => {
         if (data.fatal) {
+          if (!useProxyFallback) {
+            setUseProxyFallback(true);
+            return;
+          }
           setIsBuffering(false);
-          setPlaybackError(
-            'Browser could not stream this source directly. Try Download or Open in VLC.'
-          );
+          setPlaybackError('This stream could not play inline. Tap Download to save and watch.');
         }
       });
       return () => {
@@ -257,25 +246,24 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
       };
     }
 
-    video.src = srcUrl;
+    video.src = activePlaybackUrl;
     video.load();
     video.play().catch(() => {
-      // Autoplay blocked or codec unsupported — user can tap Play or Open in VLC
       setIsBuffering(false);
     });
-  }, [item, activeSource]);
+  }, [item, activeSource, activePlaybackUrl, useProxyFallback]);
 
-  // Apply playback rate
   useEffect(() => {
     if (videoRef.current) {
       videoRef.current.playbackRate = SPEEDS[speedIdx];
     }
   }, [speedIdx]);
 
-  // Fullscreen & orientation lock synchronization
   useEffect(() => {
     const onFsChange = () => {
-      const fsEl = document.fullscreenElement || (document as unknown as { webkitFullscreenElement?: Element }).webkitFullscreenElement;
+      const fsEl =
+        document.fullscreenElement ||
+        (document as unknown as { webkitFullscreenElement?: Element }).webkitFullscreenElement;
       const nowFs = Boolean(fsEl);
       setIsFullscreen(nowFs);
       if (nowFs) {
@@ -298,7 +286,6 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
     };
   }, []);
 
-  // Body scroll lock & Escape handler
   useEffect(() => {
     if (!item) return;
     const prevOverflow = document.body.style.overflow;
@@ -361,6 +348,11 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
   const togglePlay = () => {
     const v = videoRef.current;
     if (!v || !activeSource) return;
+    if (playbackError) {
+      setPlaybackError(null);
+      setUseProxyFallback(false);
+      v.load();
+    }
     if (v.paused || v.ended) {
       v.play().catch(() => {});
     } else {
@@ -415,14 +407,6 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
     wakeControls();
   };
 
-  const handleCopy = () => {
-    const target = activeSource?.url || downloadUrl || item?.url || '';
-    if (!target) return;
-    navigator.clipboard?.writeText(target).catch(() => {});
-    setCopiedUrl(true);
-    window.setTimeout(() => setCopiedUrl(false), 1600);
-  };
-
   if (!item) return null;
 
   const isExpanded = isFullscreen || isCssLandscape;
@@ -446,6 +430,8 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
       }
     : undefined;
 
+  const cleanQuality = item.quality ? item.quality.replace(/\|/g, ' · ') : '';
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/92 p-0 sm:p-4"
@@ -453,30 +439,29 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="fanta-modal-enter w-full max-w-4xl max-h-[96dvh] overflow-y-auto overscroll-contain rounded-t-2xl sm:rounded-2xl bg-[#0D1118] border border-white/12 shadow-2xl pb-safe"
+        className="fanta-modal-enter w-full max-w-4xl max-h-[95dvh] flex flex-col overflow-hidden rounded-t-2xl sm:rounded-2xl bg-[#0D1118] border border-white/12 shadow-2xl pb-safe"
       >
-        {/* Top Modal Header */}
-        <div className="flex items-center justify-between gap-3 px-4 py-3 border-b border-white/8 bg-[#0A0E14]">
+        {/* Minimal Header: Title + Download + Close */}
+        <div className="flex items-center justify-between gap-3 px-4 py-3 border-b border-white/8 bg-[#0A0E14] shrink-0">
           <div className="min-w-0">
             <p className="text-[11px] font-medium text-[#F97316] truncate">
-              {item.serverName} · {item.category}
+              {item.serverName}
               {item.year ? ` · ${item.year}` : ''}
+              {cleanQuality ? ` · ${cleanQuality}` : ''}
             </p>
             <h2 className="font-display text-sm sm:text-base font-semibold text-white truncate">
               {resolved?.title || item.title}
             </h2>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
-            {downloadUrl && (
+            {directDownloadHref && (
               <a
-                href={downloadUrl}
+                href={useProxyFallback ? proxyDownloadHref : directDownloadHref}
                 download
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg bg-[#F97316] hover:bg-[#EA580C] text-xs font-semibold text-white transition-colors whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg bg-[#F97316] hover:bg-[#EA580C] text-xs font-semibold text-white transition-colors whitespace-nowrap"
               >
                 <Download className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Download</span>
+                <span>Download</span>
               </a>
             )}
             <button
@@ -490,7 +475,7 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
           </div>
         </div>
 
-        {/* Video Viewport */}
+        {/* Built-In HTML5 / HLS Video Player Viewport */}
         <div
           ref={viewportRef}
           style={cssRotateStyle}
@@ -508,9 +493,8 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
             isExpanded ? '' : 'aspect-video'
           }`}
         >
-          {/* Loading State */}
           {loading && (
-            <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-[#080B10] px-6 text-center">
+            <div className="absolute inset-0 flex items-center justify-center bg-[#080B10]">
               <div className="flex items-end gap-1 h-7" aria-hidden="true">
                 {[0, 1, 2, 3, 4].map((i) => (
                   <span
@@ -520,18 +504,15 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
                   />
                 ))}
               </div>
-              <p className="text-sm font-medium text-white">Finding direct stream & download link...</p>
-              <p className="text-xs text-slate-400">{getHostnameLabel(item.url)}</p>
             </div>
           )}
 
-          {/* Direct Video Player */}
           {!loading && activeSource && (
             <>
               <video
                 ref={videoRef}
                 playsInline
-                preload="metadata"
+                preload="auto"
                 poster={item.posterUrl || resolved?.posterUrl}
                 onPlay={() => {
                   setIsPlaying(true);
@@ -547,18 +528,22 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
                 onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
                 onDurationChange={(e) => setDuration(e.currentTarget.duration || 0)}
                 onError={() => {
+                  // Automatically retry once through FanTa's own HTTP 206 Range streaming proxy
+                  if (!useProxyFallback && activeSource && isSafeHttpUrl(activeSource.url)) {
+                    setUseProxyFallback(true);
+                    setIsBuffering(true);
+                    return;
+                  }
                   setIsBuffering(false);
-                  const isMkv = activeSource.format === 'MKV' || activeSource.format === 'AVI';
                   setPlaybackError(
-                    isMkv
-                      ? 'This MKV file uses a video or audio codec your browser cannot play inline. Tap Download or Open in VLC to watch smoothly in full HD.'
-                      : 'Could not play this file directly in the browser. Try Download or Open in VLC.'
+                    activeSource.format === 'MKV' || activeSource.format === 'AVI'
+                      ? 'This MKV video codec is not supported by your browser inline. Tap Download below to save and play.'
+                      : 'Unable to play this video right now. Tap Download below or retry.'
                   );
                 }}
                 className={`w-full h-full ${fitClass}`}
               />
 
-              {/* Subtle Buffering Spinner */}
               {isBuffering && !playbackError && (
                 <div className="absolute inset-0 flex items-center justify-center bg-black/30 pointer-events-none">
                   <div className="flex items-end gap-1 h-7" aria-hidden="true">
@@ -573,15 +558,13 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
                 </div>
               )}
 
-              {/* Minimal Touch-Friendly Overlay Controls */}
               {!playbackError && (
                 <div
-                  className={`absolute inset-x-0 bottom-0 p-3 sm:p-4 bg-gradient-to-t from-black/82 via-black/35 to-transparent transition-opacity duration-200 ${
+                  className={`absolute inset-x-0 bottom-0 p-3 sm:p-4 bg-gradient-to-t from-black/84 via-black/35 to-transparent transition-opacity duration-200 ${
                     controlsVisible || !isPlaying ? 'opacity-100' : 'opacity-0 pointer-events-none'
                   }`}
                   onClick={(e) => e.stopPropagation()}
                 >
-                  {/* Seek Timeline */}
                   <div className="flex items-center gap-2.5 mb-2">
                     <span className="text-[11px] font-mono text-white/90 tabular-nums w-11 text-right shrink-0">
                       {formatTime(currentTime)}
@@ -606,7 +589,6 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
                     </span>
                   </div>
 
-                  {/* Single Compact Control Row */}
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1 sm:gap-2">
                       <button
@@ -694,63 +676,39 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
             </>
           )}
 
-          {/* Friendly Direct-Download / VLC Fallback (Zero sad-page icons!) */}
+          {/* Clean Play/Download Fallback — ZERO external VLC/Browser spam */}
           {!loading && (!activeSource || playbackError) && (
             <div className="absolute inset-0 flex flex-col items-center justify-center p-5 sm:p-8 text-center bg-gradient-to-b from-[#0E131D] to-[#080B10] gap-4">
               <div className="w-12 h-12 rounded-2xl bg-[#F97316]/15 border border-[#F97316]/35 flex items-center justify-center">
                 <AlertCircle className="w-6 h-6 text-[#F97316]" />
               </div>
-              <div className="max-w-md space-y-1.5">
-                <h3 className="font-display text-base sm:text-lg font-semibold text-white">
-                  {playbackError
-                    ? 'Ready in VLC or Direct Download'
-                    : resolved?.blockedEmbed
-                      ? 'Direct Link Ready'
-                      : 'Open Movie Source'}
-                </h3>
-                <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
-                  {playbackError ||
-                    resolved?.note ||
-                    'Tap below to download directly or open this movie in VLC or your browser.'}
-                </p>
-              </div>
+              <p className="max-w-md text-xs sm:text-sm text-slate-200 leading-relaxed">
+                {playbackError || resolved?.note || 'Tap Download below to save this movie directly.'}
+              </p>
               <div className="flex flex-wrap items-center justify-center gap-2.5">
-                {vlcUrl && activeSource && (
-                  <a
-                    href={vlcUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-2 h-10 px-4 rounded-xl bg-[#F97316] hover:bg-[#EA580C] text-xs font-semibold text-white transition-colors"
+                {activeSource && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPlaybackError(null);
+                      setUseProxyFallback(false);
+                      videoRef.current?.load();
+                      videoRef.current?.play().catch(() => {});
+                    }}
+                    className="inline-flex items-center gap-2 h-10 px-5 rounded-xl bg-white/12 hover:bg-white/20 text-xs font-semibold text-white transition-colors"
                   >
                     <Play className="w-4 h-4 fill-current" />
-                    Play in VLC
-                  </a>
+                    Retry Play
+                  </button>
                 )}
-                {downloadUrl && (
+                {directDownloadHref && (
                   <a
-                    href={downloadUrl}
+                    href={proxyDownloadHref}
                     download
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className={`inline-flex items-center gap-2 h-10 px-4 rounded-xl text-xs font-semibold transition-colors ${
-                      vlcUrl && activeSource
-                        ? 'bg-white/12 hover:bg-white/20 text-white'
-                        : 'bg-[#F97316] hover:bg-[#EA580C] text-white'
-                    }`}
+                    className="inline-flex items-center gap-2 h-10 px-5 rounded-xl bg-[#F97316] hover:bg-[#EA580C] text-xs font-semibold text-white transition-colors"
                   >
                     <Download className="w-4 h-4" />
-                    Download Movie
-                  </a>
-                )}
-                {isSafeHttpUrl(item.url) && (
-                  <a
-                    href={item.url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1.5 h-10 px-4 rounded-xl bg-white/8 hover:bg-white/16 text-xs font-medium text-slate-200 transition-colors"
-                  >
-                    <ExternalLink className="w-3.5 h-3.5" />
-                    Open in Browser
+                    Download
                   </a>
                 )}
               </div>
@@ -758,108 +716,55 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
           )}
         </div>
 
-        {/* Details, Source Switcher & Direct Actions */}
-        <div className="p-3.5 sm:p-4 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400 tabular-nums">
-            <div className="flex flex-wrap items-center gap-2">
-              {item.quality && (
-                <span className="text-slate-100 font-medium">
-                  {item.quality.replace(/\|/g, ' · ')}
-                </span>
-              )}
-              {resolved?.size && <span>· {resolved.size}</span>}
-              {!resolved?.size && item.views && <span>· {item.views}</span>}
-              {item.language && <span>· {item.language}</span>}
-              <span className="font-mono">· {getHostnameLabel(activeSource?.url || item.url)}</span>
-            </div>
-            {activeSource && !activeSource.isBrowserFriendly && (
-              <span className="text-amber-300 font-medium">
-                {activeSource.format} · Best in VLC / Download
+        {/* Minimal Footer: Play & Download ONLY */}
+        <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-3 bg-[#0A0E14] border-t border-white/8 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400 tabular-nums min-w-0">
+            {cleanQuality && <span className="text-slate-100 font-medium">{cleanQuality}</span>}
+            {(resolved?.size || item.views) && <span>· {resolved?.size || item.views}</span>}
+            {activeSource && (
+              <span className="font-mono text-slate-500 truncate max-w-[180px]">
+                · {getHostnameLabel(activeSource.url)}
               </span>
             )}
           </div>
 
-          {sources.length > 1 && (
-            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
-              {sources.map((src, idx) => (
+          <div className="flex items-center gap-2 shrink-0">
+            {sources.length > 1 &&
+              sources.map((src, idx) => (
                 <button
                   key={src.url}
                   type="button"
                   onClick={() => {
                     setSelectedSourceIdx(idx);
+                    setUseProxyFallback(false);
                     setPlaybackError(null);
                   }}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap shrink-0 ${
+                  className={`h-9 px-3 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap ${
                     idx === selectedSourceIdx
                       ? 'border-[#F97316] bg-[#F97316]/18 text-white'
                       : 'border-white/10 bg-white/5 text-slate-300 hover:text-white'
                   }`}
                 >
-                  Source {idx + 1} · {src.label}
+                  {src.format}
                 </button>
               ))}
-            </div>
-          )}
-
-          <div className="flex flex-wrap items-center gap-2">
-            {downloadUrl && (
-              <a
-                href={downloadUrl}
-                download
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-2 h-10 px-4 rounded-xl bg-[#F97316] hover:bg-[#EA580C] text-xs font-semibold text-white transition-colors"
-              >
-                <Download className="w-4 h-4" />
-                Download Direct
-              </a>
-            )}
-            {vlcUrl && (
-              <a
-                href={vlcUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-2 h-10 px-4 rounded-xl bg-white/10 hover:bg-white/16 text-xs font-medium text-white transition-colors"
-              >
-                <Play className="w-3.5 h-3.5 fill-current" />
-                Open in VLC
-              </a>
-            )}
             <button
               type="button"
-              onClick={handleCopy}
-              className="inline-flex items-center gap-1.5 h-10 px-3.5 rounded-xl bg-white/8 hover:bg-white/14 text-xs font-medium text-slate-200 transition-colors"
+              onClick={togglePlay}
+              disabled={!activeSource}
+              className="inline-flex items-center gap-1.5 h-9 px-4 rounded-xl bg-white/12 hover:bg-white/20 text-xs font-semibold text-white transition-colors disabled:opacity-40"
             >
-              {copiedUrl ? (
-                <Check className="w-3.5 h-3.5 text-emerald-400" />
-              ) : (
-                <Copy className="w-3.5 h-3.5" />
-              )}
-              {copiedUrl ? 'Copied' : 'Copy Link'}
+              {isPlaying ? <Pause className="w-3.5 h-3.5 fill-current" /> : <Play className="w-3.5 h-3.5 fill-current" />}
+              {isPlaying ? 'Pause' : 'Play'}
             </button>
-            {site && onOpenPortalFallback && !resolved?.blockedEmbed && (
-              <button
-                type="button"
-                onClick={() => {
-                  const targetUrl = item.url;
-                  onClose();
-                  onOpenPortalFallback(site, targetUrl);
-                }}
-                className="inline-flex items-center gap-1.5 h-10 px-3.5 rounded-xl bg-white/5 hover:bg-white/12 text-xs font-medium text-slate-300 transition-colors"
-              >
-                <ExternalLink className="w-3.5 h-3.5" />
-                Portal Page
-              </button>
-            )}
-            {isSafeHttpUrl(item.url) && (
+            {directDownloadHref && (
               <a
-                href={item.url}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 h-10 px-3.5 rounded-xl bg-white/5 hover:bg-white/12 text-xs font-medium text-slate-400 hover:text-white transition-colors"
+                href={directDownloadHref}
+                download
+                className="inline-flex items-center gap-1.5 h-9 px-4 rounded-xl bg-[#F97316] hover:bg-[#EA580C] text-xs font-semibold text-white transition-colors"
               >
-                <ExternalLink className="w-3.5 h-3.5" />
-                Browser
+                <Download className="w-3.5 h-3.5" />
+                Download
               </a>
             )}
           </div>
