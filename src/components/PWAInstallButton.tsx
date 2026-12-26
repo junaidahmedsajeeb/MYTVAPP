@@ -69,12 +69,12 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'c
           onClick={handleClick}
           title="Install App — Add to Home Screen"
           aria-label="Install App — Add to Home Screen"
-          className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-lg bg-[#F97316]/15 hover:bg-[#F97316]/25 border border-[#F97316]/40 text-xs font-medium text-[#FDBA74] transition-colors whitespace-nowrap shrink-0 active:scale-95"
+          className="inline-flex items-center gap-1.5 h-9 px-3 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.06] text-xs font-medium text-slate-200 transition-colors whitespace-nowrap shrink-0 active:scale-95"
         >
           {isInstallable ? (
-            <Download className="w-3.5 h-3.5 shrink-0" />
+            <Download className="w-3.5 h-3.5 shrink-0 text-[#F97316]" />
           ) : (
-            <Smartphone className="w-3.5 h-3.5 shrink-0" />
+            <Smartphone className="w-3.5 h-3.5 shrink-0 text-[#F97316]" />
           )}
           <span className="hidden sm:inline">Add to Home</span>
           <span className="sm:hidden">Install</span>

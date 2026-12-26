@@ -558,17 +558,17 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
       case 'quickSwitch':
         if (!features.showQuickSwitchRail) return null;
         return (
-          <section key={section.id} className="max-w-[1380px] mx-auto space-y-4 sm:space-y-6">
-            {/* Easy-Access Category Tabs RIGHT BELOW THE PLAYER */}
-            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar touch-scroll pb-1">
+          <section key={section.id} className="max-w-[1380px] mx-auto space-y-4 sm:space-y-5">
+            {/* Compact Category Tabs */}
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar touch-scroll pb-0.5">
               {CATEGORIES.map((cat) => (
                 <button
                   key={cat}
                   onClick={() => setSelectedCategory(cat)}
-                  className={`px-3.5 py-2 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 min-h-[38px] ${
+                  className={`px-3.5 h-8 rounded-full text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                     selectedCategory === cat
-                      ? 'bg-[#F97316] text-white shadow-[0_8px_22px_-8px_rgba(249,115,22,0.7)]'
-                      : 'bg-[#131822] text-slate-300 hover:text-white hover:bg-[#1C2332]'
+                      ? 'bg-[#F97316] text-white'
+                      : 'bg-white/[0.06] text-slate-300 hover:text-white hover:bg-white/[0.11]'
                   }`}
                 >
                   {cat === 'Working' ? 'Healthy' : cat}
@@ -576,26 +576,30 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
               ))}
             </div>
 
-            {/* Smooth Wider Quick Switch Rail (STC-first, synced with selected category) */}
-            <div className="space-y-2.5 sm:space-y-3">
+            {/* Clean Channel Rail */}
+            <div className="space-y-2.5">
               <div className="flex items-center justify-between gap-3 px-0.5">
-                <p className="text-xs text-slate-400 tabular-nums">
-                  {selectedCategory === 'All'
-                    ? 'Quick Switch'
-                    : selectedCategory === 'Working'
-                      ? 'Healthy Channels'
-                      : selectedCategory}{' '}
-                  · {workingCount > 0 ? `${workingCount} online · ` : ''}
-                  {uniqueActiveChannels.length} channels
-                </p>
+                <div className="flex items-baseline gap-2">
+                  <h3 className="font-display text-sm font-semibold text-white">
+                    {selectedCategory === 'All'
+                      ? 'Channels'
+                      : selectedCategory === 'Working'
+                        ? 'Healthy'
+                        : selectedCategory}
+                  </h3>
+                  <span className="text-[11px] text-slate-500 tabular-nums">
+                    {workingCount > 0 ? `${workingCount} live` : `${uniqueActiveChannels.length}`}
+                  </span>
+                </div>
                 {features.showNetworkScanner && (
                   <button
                     onClick={onScanNow}
                     disabled={isScanning}
-                    className="inline-flex items-center gap-1.5 text-xs font-medium text-[#F97316] hover:text-[#FDBA74] disabled:opacity-60 whitespace-nowrap"
+                    title="Refresh channel status"
+                    aria-label="Refresh channel status"
+                    className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-slate-300 hover:text-white disabled:opacity-50 transition-colors"
                   >
                     <RefreshCw className={`w-3.5 h-3.5 ${isScanning ? 'animate-spin' : ''}`} />
-                    {isScanning ? 'Updating...' : 'Refresh Health'}
                   </button>
                 )}
               </div>
@@ -603,42 +607,38 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
                 {railChannels.map((ch) => {
                   const isSelected = activeChannel?.id === ch.id;
                   const reach = reachability[ch.streamUrl];
-                  const st = statusCopy(reach);
                   const dotColor =
                     reach?.status === 'working'
-                      ? 'bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.85)]'
+                      ? 'bg-emerald-400'
                       : reach?.status === 'slow'
                         ? 'bg-amber-400'
                         : reach?.status === 'unreachable'
                           ? 'bg-rose-500'
-                          : 'bg-slate-500';
+                          : 'bg-slate-600';
                   return (
                     <button
                       key={ch.id}
                       onClick={() => onSelectChannel(ch)}
-                      className={`snap-start fanta-card-lift shrink-0 w-[92px] sm:w-[106px] lg:w-[116px] rounded-2xl p-1.5 sm:p-2 border flex flex-col items-center gap-1.5 text-center transition-all ${
+                      className={`snap-start fanta-card-lift shrink-0 w-[92px] sm:w-[106px] lg:w-[116px] rounded-xl p-1.5 border flex flex-col items-center gap-1.5 text-center transition-all ${
                         isSelected
-                          ? 'bg-[#1A1F2B] border-[#F97316] shadow-[0_0_16px_-6px_rgba(249,115,22,0.55)]'
-                          : 'bg-[#11151D] border-white/8 hover:border-white/24 hover:bg-[#161C27]'
+                          ? 'bg-white/[0.09] border-[#F97316]/75'
+                          : 'bg-[#10141C] border-white/[0.06] hover:border-white/20 hover:bg-[#151B25]'
                       }`}
                     >
-                      <div className="relative w-full aspect-[16/11] rounded-xl overflow-hidden">
-                        {renderThumbnail(ch, 'w-full h-full !rounded-xl', 'text-[11px]', true)}
+                      <div className="relative w-full aspect-[16/10] rounded-lg overflow-hidden">
+                        {renderThumbnail(ch, 'w-full h-full !rounded-lg', 'text-[11px]', true)}
                         <span
                           aria-hidden="true"
-                          className={`absolute top-1 right-1 w-2 h-2 rounded-full ring-2 ring-[#0D1117] ${dotColor}`}
+                          className={`absolute top-1 right-1 w-1.5 h-1.5 rounded-full ring-2 ring-[#0D1117] ${dotColor}`}
                         />
                       </div>
-                      <div className="w-full min-w-0 space-y-0.5 px-0.5 pb-0.5">
+                      <div className="w-full min-w-0 px-0.5 pb-0.5">
                         <p
-                          className={`text-[11px] font-semibold leading-tight truncate ${
-                            isSelected ? 'text-[#FDBA74]' : 'text-white'
+                          className={`text-[11px] font-medium leading-tight truncate ${
+                            isSelected ? 'text-[#FDBA74]' : 'text-slate-100'
                           }`}
                         >
                           {ch.name}
-                        </p>
-                        <p className={`text-[9.5px] leading-tight truncate tabular-nums ${st.colorClass}`}>
-                          {reach?.latencyMs ? `${reach.latencyMs} ms` : `CH ${String(ch.number).padStart(2, '0')}`}
                         </p>
                       </div>
                     </button>
@@ -647,21 +647,21 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
               </div>
             </div>
 
-            {/* Dynamic Server-Verified Featured Showcase (Mini-Square Smooth Box Tiles) */}
+            {/* Featured Sports Showcase */}
             {featuredGroups.hasAny &&
               (selectedCategory === 'All' || selectedCategory === 'Featured') && (
-                <div className="space-y-4 pt-0.5">
+                <div className="space-y-4 pt-1">
                   {featuredGroups.sports.length > 0 && (
                     <div className="space-y-2">
                       <div className="flex items-center justify-between px-0.5">
-                        <h3 className="font-display text-sm sm:text-base font-semibold text-white">
-                          Featured Sports · Live Football & Cricket
+                        <h3 className="font-display text-sm font-semibold text-white">
+                          Live Sports
                         </h3>
                         <button
                           onClick={() => setSelectedCategory('Sports')}
-                          className="text-xs font-medium text-[#F97316] hover:text-[#FDBA74] whitespace-nowrap"
+                          className="text-xs font-medium text-slate-400 hover:text-white whitespace-nowrap"
                         >
-                          All Sports
+                          See all
                         </button>
                       </div>
                       <div className="flex items-stretch gap-2 sm:gap-2.5 overflow-x-auto no-scrollbar touch-scroll pb-1 snap-x">

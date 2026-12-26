@@ -542,16 +542,16 @@ export default function App() {
             ) : features.showTvModeButton ? (
               <button
                 onClick={() => setTvMode((v) => !v)}
-                className="inline-flex items-center gap-1.5 h-8 sm:h-9 px-2.5 sm:px-3.5 rounded-lg text-[11px] sm:text-xs font-medium transition-colors whitespace-nowrap shrink-0"
+                aria-label={tvMode ? 'Turn off TV Mode' : 'Turn on TV Mode'}
+                className="inline-flex items-center gap-1.5 h-8 sm:h-9 px-2.5 sm:px-3.5 rounded-lg text-[11px] sm:text-xs font-medium transition-colors whitespace-nowrap shrink-0 border border-white/10"
                 style={
                   tvMode
-                    ? { backgroundColor: accentHex, color: '#ffffff' }
-                    : { backgroundColor: 'rgba(255,255,255,0.08)', color: '#f1f5f9' }
+                    ? { backgroundColor: accentHex, color: '#ffffff', borderColor: 'transparent' }
+                    : { backgroundColor: 'rgba(255,255,255,0.06)', color: '#f1f5f9' }
                 }
               >
-                <Tv className="w-3.5 h-3.5 sm:hidden" />
-                <span className="hidden sm:inline">{tvMode ? 'TV On' : 'TV Mode'}</span>
-                <span className="sm:hidden">{tvMode ? 'On' : 'TV'}</span>
+                <Tv className="w-3.5 h-3.5 shrink-0" />
+                <span>{tvMode ? 'TV On' : 'TV Mode'}</span>
               </button>
             ) : (
               <span className="w-8" />
@@ -741,7 +741,7 @@ export default function App() {
       {activeTab !== 'admin' && (
         <nav
           aria-label="Primary navigation"
-          className="sm:hidden fixed bottom-0 inset-x-0 z-40 min-h-[58px] pb-safe bg-[#090C12]/98 border-t border-white/10 grid items-stretch"
+          className="sm:hidden fixed bottom-0 inset-x-0 z-40 min-h-[56px] pb-safe bg-[#090C12]/90 backdrop-blur-xl border-t border-white/[0.07] grid items-stretch"
           style={{ gridTemplateColumns: `repeat(${navItems.length}, minmax(0, 1fr))` }}
         >
           {navItems.map((item) => {
