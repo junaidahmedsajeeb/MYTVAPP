@@ -1,8 +1,9 @@
-import { ArrowLeft, Bookmark, Globe, Home, Tv } from 'lucide-react';
+import { ArrowLeft, Bookmark, Globe, Home, Search, Tv } from 'lucide-react';
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { FanTaLogo } from './components/FanTaLogo.tsx';
 import { FanTaPlayer } from './components/FanTaPlayer.tsx';
 import { FtpHubView } from './components/FtpHubView.tsx';
+import { GlobalSearchModal } from './components/GlobalSearchModal.tsx';
 import { LiveTvView } from './components/LiveTvView.tsx';
 import { MediaPlayerModal } from './components/MediaPlayerModal.tsx';
 import { PortalViewerModal } from './components/PortalViewerModal.tsx';
@@ -66,6 +67,7 @@ export default function App() {
   const [playerMode, setPlayerMode] = useState<PlayerMode>('inline');
   const [openPortal, setOpenPortal] = useState<{ site: BdixSite; initialUrl?: string } | null>(null);
   const [activeMedia, setActiveMedia] = useState<MediaCatalogItem | null>(null);
+  const [searchOpen, setSearchOpen] = useState(false);
 
   // Admin auth token held strictly in memory (never stored in localStorage)
   const [adminToken, setAdminToken] = useState<string | null>(null);
@@ -364,6 +366,26 @@ export default function App() {
     };
   }, [openPortal]);
 
+  // Global minimal search shortcut (Ctrl+K / Cmd+K or "/")
+  useEffect(() => {
+    if (activeTab === 'admin') return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const inField =
+        target &&
+        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable);
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setSearchOpen(true);
+      } else if (e.key === '/' && !inField && !openPortal && !activeMedia) {
+        e.preventDefault();
+        setSearchOpen(true);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeTab, openPortal, activeMedia]);
+
   const { digitsBuffer } = useTvRemote({
     enabled: tvMode,
     onNextChannel: handleNextChannel,
@@ -485,8 +507,19 @@ export default function App() {
             </span>
           )}
 
-          {/* Zone 3: Handy Home shortcut on sub-tabs + Compact TV Mode Toggle */}
+          {/* Zone 3: Minimal Global Search + Home shortcut on sub-tabs + Compact TV Mode Toggle */}
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            {activeTab !== 'admin' && (
+              <button
+                type="button"
+                onClick={() => setSearchOpen(true)}
+                title="Search channels, movies & FTP sites (/)"
+                aria-label="Search channels, movies and FTP sites"
+                className="inline-flex items-center justify-center w-8 h-8 sm:w-9 sm:h-9 rounded-lg bg-white/8 hover:bg-white/14 text-slate-100 transition-colors shrink-0"
+              >
+                <Search className="w-4 h-4 text-[#F97316]" />
+              </button>
+            )}
             {activeTab !== 'admin' && activeTab !== 'tv' && (
               <button
                 onClick={() => switchTab('tv')}
@@ -650,6 +683,17 @@ export default function App() {
           setActiveTab('tv');
           window.scrollTo({ top: 0, behavior: 'smooth' });
         }}
+      />
+
+      {/* Minimal Global Search Overlay (Channels + Movies + FTP Sites) */}
+      <GlobalSearchModal
+        open={searchOpen}
+        onClose={() => setSearchOpen(false)}
+        channels={sortedChannels}
+        sites={sortedSites}
+        onSelectChannel={handleSelectChannel}
+        onPlayMovie={(item) => setActiveMedia(item)}
+        onOpenSite={(site) => setOpenPortal({ site, initialUrl: site.url })}
       />
 
       {/* Smart TV Numeric Channel Jump OSD */}

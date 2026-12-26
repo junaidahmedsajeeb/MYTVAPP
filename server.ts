@@ -987,6 +987,345 @@ async function startServer() {
     return out;
   };
 
+  // ---- Smart Server-Side Alternate Channel Backup & Failover Engine ----
+  const getCanonicalChannelKey = (rawName: string): string => {
+    let s = (rawName || '')
+      .normalize('NFKD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/\(.*?\)|\[.*?\]/g, ' ') // strip (1080p), (public), (বি টি ভি), [hd]
+      .replace(/\b(fhd|uhd|hd|sd|4k|1080p|720p|480p|360p|live|backup|alt|alternate|server|link|bd|bangladesh|public|feed|stream|mpegts|hls|hq|lq|multi|dual)\b/gi, ' ')
+      .replace(/[^a-z0-9]+/g, ' ')
+      .trim();
+    // Collapse redundant trailing "tv" only when base name is still meaningful (keep "atn news", "btv", "gtv", "ntv")
+    const compact = s.replace(/\s+/g, '');
+    if (compact === 'gazitv' || compact === 'gazi' || compact === 'gtv') return 'gtv';
+    if (compact === 'tsport' || compact === 'tsports' || compact === 'tsportstv') return 'tsports';
+    if (compact === 'btv' || compact === 'btvworld' || compact === 'bangladeshtelevision') return 'btv';
+    if (compact === 'starjalsha' || compact === 'starjalshatv') return 'starjalsha';
+    if (compact === 'zeebangla' || compact === 'zeebanglatv') return 'zeebangla';
+    if (compact === 'jamunatv' || compact === 'jamuna') return 'jamunatv';
+    if (compact === 'somoytv' || compact === 'somoynews' || compact === 'somoy') return 'somoytv';
+    if (compact === 'ekattortv' || compact === 'ekattor' || compact === '71tv') return 'ekattortv';
+    if (compact === 'atnnews') return 'atnnews';
+    if (compact === 'atnbangla') return 'atnbangla';
+    if (compact === 'dbcnews') return 'dbcnews';
+    if (compact === 'ptvsports' || compact === 'ptvsport') return 'ptvsports';
+    if (compact === 'asports' || compact === 'asport') return 'asports';
+    if (compact === 'beinsports' || compact === 'beinsport') return 'beinsports';
+    if (compact === 'cartoonnetwork' || compact === 'cn') return 'cartoonnetwork';
+    return compact;
+  };
+
+  interface AlternateCandidate {
+    url: string;
+    channelId?: string;
+    channelName: string;
+    sourceName: string;
+    status: 'working' | 'slow' | 'unreachable' | 'unknown';
+    healthyLongtime?: boolean;
+    latencyMs?: number;
+  }
+
+  const playlistAlternatesMap = new Map<string, { url: string; name: string; sourceName: string }[]>();
+  const alternateProbeCache = new Map<string, { ok: boolean; latencyMs?: number; checkedAt: number }>();
+  let playlistHarvestRunning = false;
+
+  const refreshAlternateStreamsFromPlaylists = async () => {
+    if (playlistHarvestRunning) return;
+    playlistHarvestRunning = true;
+    try {
+      const targetKeys = new Set<string>();
+      for (const ch of db.channels) {
+        if (!ch.isActive) continue;
+        const k = getCanonicalChannelKey(ch.name);
+        if (k.length >= 2) targetKeys.add(k);
+      }
+      if (targetKeys.size === 0) return;
+
+      const playlistUrls = Array.from(
+        new Set(
+          [
+            ...db.sites
+              .filter((s) => s.isActive && s.category === 'IPTV Playlist' && isSafeHttpUrl(s.url))
+              .map((s) => ({ url: s.url, name: s.name })),
+            ...(db.playlists || [])
+              .filter((p) => p.enabled && p.url && isSafeHttpUrl(p.url))
+              .map((p) => ({ url: p.url!, name: p.name })),
+          ].map((x) => `${x.url}||${x.name}`)
+        )
+      )
+        .slice(0, 6)
+        .map((pair) => {
+          const [url, name] = pair.split('||');
+          return { url, name };
+        });
+
+      const nextMap = new Map<string, { url: string; name: string; sourceName: string }[]>();
+      const seenUrl = new Set<string>();
+
+      await Promise.all(
+        playlistUrls.map(async ({ url, name }) => {
+          const ctrl = new AbortController();
+          const timer = setTimeout(() => ctrl.abort(), 7000);
+          try {
+            const resp = await fetch(url, {
+              signal: ctrl.signal,
+              headers: { 'User-Agent': 'Mozilla/5.0 FanTaBackupEngine/1.0' },
+            });
+            if (!resp.ok) return;
+            const text = (await resp.text()).slice(0, 1_500_000);
+            const lines = text.split(/\r?\n/);
+            let pendingName = '';
+            for (let i = 0; i < lines.length; i++) {
+              const line = lines[i].trim();
+              if (!line) continue;
+              if (line.startsWith('#EXTINF:')) {
+                const commaIdx = line.lastIndexOf(',');
+                pendingName = commaIdx >= 0 ? line.slice(commaIdx + 1).trim() : '';
+              } else if (!line.startsWith('#') && isSafeHttpUrl(line)) {
+                if (pendingName) {
+                  const key = getCanonicalChannelKey(pendingName);
+                  if (key && targetKeys.has(key) && !seenUrl.has(line)) {
+                    try {
+                      const h = new URL(line).hostname.toLowerCase();
+                      if (!isLoopbackOrMetadataHost(h)) {
+                        seenUrl.add(line);
+                        const list = nextMap.get(key) || [];
+                        if (list.length < 8) {
+                          list.push({ url: line, name: pendingName, sourceName: name });
+                          nextMap.set(key, list);
+                        }
+                      }
+                    } catch {
+                      // ignore invalid URL
+                    }
+                  }
+                }
+                pendingName = '';
+              }
+            }
+          } catch {
+            // Silently ignore unreachable playlist
+          } finally {
+            clearTimeout(timer);
+          }
+        })
+      );
+
+      if (nextMap.size > 0) {
+        playlistAlternatesMap.clear();
+        for (const [k, list] of nextMap.entries()) {
+          playlistAlternatesMap.set(k, list);
+        }
+      }
+    } finally {
+      playlistHarvestRunning = false;
+    }
+  };
+
+  setTimeout(() => {
+    void refreshAlternateStreamsFromPlaylists();
+  }, 4500);
+  setInterval(() => {
+    void refreshAlternateStreamsFromPlaylists();
+  }, 30 * 60 * 1000);
+
+  const getRankedChannelAlternates = (
+    ch: TVChannel,
+    excludeUrls: Set<string> = new Set()
+  ): AlternateCandidate[] => {
+    const key = getCanonicalChannelKey(ch.name);
+    const seen = new Set<string>([ch.streamUrl, ...excludeUrls]);
+    const raw: AlternateCandidate[] = [];
+
+    const pushCandidate = (url: string, channelName: string, sourceName: string, channelId?: string) => {
+      if (!url || !isSafeHttpUrl(url) || seen.has(url)) return;
+      seen.add(url);
+      const r = serverReachability[url];
+      const probe = alternateProbeCache.get(url);
+      let status: AlternateCandidate['status'] =
+        r?.status === 'working' || r?.status === 'slow' || r?.status === 'unreachable'
+          ? r.status
+          : 'unknown';
+      let latencyMs = r?.latencyMs;
+      if (probe && Date.now() - probe.checkedAt < 3 * 60 * 1000) {
+        status = probe.ok ? (probe.latencyMs && probe.latencyMs > 1800 ? 'slow' : 'working') : 'unreachable';
+        if (probe.latencyMs) latencyMs = probe.latencyMs;
+      }
+      raw.push({
+        url,
+        channelId,
+        channelName,
+        sourceName,
+        status,
+        healthyLongtime: Boolean(r?.healthyLongtime),
+        latencyMs,
+      });
+    };
+
+    if (ch.backupUrl) {
+      pushCandidate(ch.backupUrl, ch.name, `${ch.sourceName} Backup`, ch.id);
+    }
+    if (key.length >= 2) {
+      for (const other of db.channels) {
+        if (!other.isActive || other.id === ch.id) continue;
+        if (getCanonicalChannelKey(other.name) === key) {
+          pushCandidate(other.streamUrl, other.name, other.sourceName, other.id);
+          if (other.backupUrl) {
+            pushCandidate(other.backupUrl, other.name, `${other.sourceName} Backup`, other.id);
+          }
+        }
+      }
+      const plItems = playlistAlternatesMap.get(key) || [];
+      for (const pl of plItems) {
+        pushCandidate(pl.url, pl.name, pl.sourceName);
+      }
+    }
+
+    const score = (c: AlternateCandidate): number => {
+      if (c.status === 'working' && c.healthyLongtime) return 0;
+      if (c.status === 'working') return 1;
+      if (c.status === 'slow') return 2;
+      if (c.status === 'unknown') return 3;
+      return 4;
+    };
+
+    return raw.sort((a, b) => {
+      const ds = score(a) - score(b);
+      if (ds !== 0) return ds;
+      return (a.latencyMs || 9999) - (b.latencyMs || 9999);
+    });
+  };
+
+  const probeLiveStreamQuick = async (url: string): Promise<{ ok: boolean; latencyMs?: number }> => {
+    const cached = alternateProbeCache.get(url);
+    if (cached && Date.now() - cached.checkedAt < 90 * 1000) {
+      return { ok: cached.ok, latencyMs: cached.latencyMs };
+    }
+    if (!isSafeHttpUrl(url)) return { ok: false };
+    let parsed: URL;
+    try {
+      parsed = new URL(url);
+    } catch {
+      return { ok: false };
+    }
+    if (isLoopbackOrMetadataHost(parsed.hostname)) return { ok: false };
+    const t0 = Date.now();
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 3200);
+    try {
+      const resp = await fetch(parsed.toString(), {
+        method: 'GET',
+        redirect: 'follow',
+        signal: ctrl.signal,
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/126.0.0.0',
+          Referer: `${parsed.origin}/`,
+        },
+      });
+      const ct = (resp.headers.get('content-type') || '').toLowerCase();
+      let isOk = false;
+      if (resp.ok) {
+        if (
+          ct.includes('mpegurl') ||
+          ct.includes('video/') ||
+          ct.includes('mp2t')
+        ) {
+          isOk = true;
+          try {
+            await resp.body?.cancel();
+          } catch {
+            // ignore cancel error
+          }
+        } else if (resp.body) {
+          const reader = resp.body.getReader();
+          const decoder = new TextDecoder('utf-8', { fatal: false });
+          let snippet = '';
+          try {
+            const chunk = await reader.read();
+            if (!chunk.done && chunk.value) {
+              snippet = decoder.decode(chunk.value.slice(0, 512), { stream: true });
+            }
+          } finally {
+            try {
+              await reader.cancel();
+            } catch {
+              // ignore cancel error
+            }
+          }
+          isOk = snippet.includes('#EXTM3U');
+        }
+      } else {
+        try {
+          await resp.body?.cancel();
+        } catch {
+          // ignore
+        }
+      }
+      const latencyMs = Math.max(1, Date.now() - t0);
+      alternateProbeCache.set(url, { ok: isOk, latencyMs, checkedAt: Date.now() });
+      return { ok: isOk, latencyMs };
+    } catch {
+      alternateProbeCache.set(url, { ok: false, checkedAt: Date.now() });
+      return { ok: false };
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  app.get('/api/channels/:id/alternates', (req, res) => {
+    const ch = db.channels.find((c) => c.id === req.params.id);
+    if (!ch) {
+      res.status(404).json({ ok: false, error: 'Channel not found' });
+      return;
+    }
+    const alternates = getRankedChannelAlternates(ch);
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ ok: true, channelId: ch.id, key: getCanonicalChannelKey(ch.name), alternates });
+  });
+
+  // Smart seamless failover endpoint: returns the healthiest working backup stream for the SAME channel
+  app.get('/api/channels/smart-resolve', async (req, res) => {
+    const id = typeof req.query.id === 'string' ? req.query.id.trim() : '';
+    const excludeRaw = typeof req.query.exclude === 'string' ? req.query.exclude : '';
+    const excludeSet = new Set(
+      excludeRaw
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .slice(0, 12)
+    );
+    const ch = db.channels.find((c) => c.id === id);
+    if (!ch) {
+      res.status(404).json({ ok: false, found: false, error: 'Channel not found' });
+      return;
+    }
+    const candidates = getRankedChannelAlternates(ch, excludeSet).filter(
+      (c) => c.status !== 'unreachable'
+    );
+    for (const candidate of candidates.slice(0, 4)) {
+      const check = await probeLiveStreamQuick(candidate.url);
+      if (check.ok) {
+        learnStreamHost(candidate.url);
+        res.setHeader('Cache-Control', 'no-store');
+        res.json({
+          ok: true,
+          found: true,
+          url: candidate.url,
+          channelId: candidate.channelId || ch.id,
+          channelName: candidate.channelName,
+          sourceName: candidate.sourceName,
+          latencyMs: check.latencyMs || candidate.latencyMs,
+          verified: true,
+        });
+        return;
+      }
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ ok: true, found: false, channelId: ch.id });
+  });
+
   app.get('/api/bootstrap', (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     const clean = stripSecrets(db);
@@ -995,8 +1334,19 @@ async function startServer() {
       cleanApk.changelog =
         'Unified FanTa streaming player with live TV, direct movie & FTP shelves, swipe channel switching, Smart TV remote mode, fullscreen landscape rotation, and smart online-first sorting.';
     }
+    // Auto-populate missing backupUrl from same-channel verified alternates so every channel has failover ready
+    const enrichedChannels = (clean.channels || []).map((ch) => {
+      if (ch.backupUrl && isSafeHttpUrl(ch.backupUrl)) return ch;
+      const bestAlt = getRankedChannelAlternates(ch).find((a) => a.status !== 'unreachable');
+      if (bestAlt) {
+        learnStreamHost(bestAlt.url);
+        return { ...ch, backupUrl: bestAlt.url };
+      }
+      return ch;
+    });
     res.json({
       ...clean,
+      channels: enrichedChannels,
       sites: (clean.sites || []).map(sanitizePublicSite),
       apkRelease: cleanApk,
       reachability: serverReachability,
@@ -2757,40 +3107,48 @@ async function startServer() {
 
     const pulled: LiveCatalogRecord[] = [];
     const allowBdixScrape = process.env.ALLOW_BDIX_SCRAPE === 'true';
-    // Only scrape movie/poster portals (never pure raw FTP directory indexes like media.ftpbd.net or index2.circleftp.net)
+    // Scrape ALL active movie/portal/emby/storage portals (never pure raw index-only hosts)
     const targetSites = db.sites
       .filter(
         (s) =>
           s.isActive &&
-          s.category !== 'FTP Storage' &&
           s.category !== 'IPTV Playlist' &&
-          (s.isPrimary || s.category === 'Movies & Series')
+          s.category !== 'Live TV' &&
+          (s.isPrimary ||
+            s.category === 'Movies & Series' ||
+            s.category === 'Emby / Jellyfin' ||
+            s.category === 'FTP Storage')
       )
       .sort((a, b) => {
         const rank = (s: BdixSite) => {
-          if (s.id === 'site-showtime' || /showtimebd\.com/i.test(s.url)) return 0;
-          if (s.id === 'site-discovery' || /discoveryftp\.net/i.test(s.url)) return 1;
-          if (s.id === 'site-circleftp' || /circleftp\.net/i.test(s.url)) return 2;
+          if (s.id === 'site-discovery' || /discoveryftp\.net/i.test(s.url)) return 0;
+          if (s.id === 'site-circleftp' || /circleftp\.net/i.test(s.url)) return 1;
+          if (s.id === 'site-showtime' || /showtimebd\.com/i.test(s.url)) return 2;
           if (s.id === 'site-dhakaflix-1' || /172\.16\.50\./.test(s.url)) return 3;
           if (s.id === 'site-moviehaat') return 4;
+          if (s.id === 'site-khulnaflix') return 5;
+          if (s.id === 'site-ftpbd') return 6;
           return 10;
         };
         return rank(a) - rank(b);
       })
-      .slice(0, 12);
+      .slice(0, 16);
 
     await Promise.all(
       targetSites.map(async (site) => {
         const isShowtime = site.id === 'site-showtime' || /showtimebd\.com/i.test(site.url);
         const isCircle = site.id === 'site-circleftp' || /circleftp\.net/i.test(site.url);
+        const isFtpbd = site.id === 'site-ftpbd' || /ftpbd\.net/i.test(site.url);
         const extraUrls =
           /discoveryftp\.net/i.test(site.url) || site.id === 'site-discovery'
             ? ['https://movies.discoveryftp.net/m', 'http://movies.discoveryftp.net/m', 'https://dflix.discoveryftp.net']
             : isShowtime
               ? ['http://showtimebd.com/movie/today_upload', 'http://showtimebd.com']
               : isCircle
-                ? ['http://hd.circleftp.net', 'http://new.circleftp.net']
-                : [];
+                ? ['http://hd.circleftp.net', 'http://main.circleftp.net', 'http://new.circleftp.net']
+                : isFtpbd
+                  ? ['http://new.ftpbd.net', 'https://www.ftpbd.net']
+                  : [];
         const urlsToTry = Array.from(
           new Set(
             [...extraUrls, site.url, ...(site.backupUrls || [])].filter(
@@ -2933,7 +3291,7 @@ async function startServer() {
             });
             if (!resp.ok) continue;
             const html = (await resp.text()).slice(0, 450_000);
-            if (isDirectoryIndexHtml(html)) continue;
+            if (isDirectoryIndexHtml(html) || /<title>\s*site maintenance|on maintenance/i.test(html)) continue;
             const isTodayUpload = parsed.hostname.includes('showtimebd.com') && parsed.pathname.includes('today_upload');
             const parsedCards = isTodayUpload
               ? parseShowTimeTodayUpload(html, resp.url || parsed.toString(), site)
@@ -2977,9 +3335,29 @@ async function startServer() {
         dedup.set(item.url, item);
       }
     }
-    const sorted = Array.from(dedup.values())
-      .sort((a, b) => b.firstSeenAt - a.firstSeenAt)
-      .slice(0, 180);
+    // Fair round-robin balance per site so one fast portal never crowds out Circle FTP / Discovery / DhakaFlix / others
+    const byServer = new Map<string, LiveCatalogRecord[]>();
+    for (const item of dedup.values()) {
+      const list = byServer.get(item.serverName) || [];
+      list.push(item);
+      byServer.set(item.serverName, list);
+    }
+    const serverBuckets = Array.from(byServer.values()).map((list) =>
+      list.sort((a, b) => b.firstSeenAt - a.firstSeenAt).slice(0, 56)
+    );
+    const sorted: LiveCatalogRecord[] = [];
+    let round = 0;
+    while (sorted.length < 220) {
+      let pushed = false;
+      for (const bucket of serverBuckets) {
+        if (round < bucket.length && sorted.length < 220) {
+          sorted.push(bucket[round]);
+          pushed = true;
+        }
+      }
+      if (!pushed) break;
+      round += 1;
+    }
 
     // Preserve a healthy existing cache if a transient scrape returned fewer items
     if (sorted.length > 0 && (sorted.length >= 10 || lastLiveCatalog.length < 10)) {

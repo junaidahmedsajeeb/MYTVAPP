@@ -109,10 +109,11 @@ function getFeaturedPortalRank(site: BdixSite): number {
   if (site.id === 'site-showtime' || url.includes('showtimebd.com') || name.includes('showtime')) return 2;
   if (site.id === 'site-dhakaflix-1' || url.includes('172.16.50.') || name.includes('dhakaflix')) return 3;
   if (site.id === 'site-moviehaat' || name.includes('moviehaat')) return 4;
-  if (site.id === 'site-stctvbd' || name.includes('stc tv')) return 5;
-  if (site.id === 'site-stcfunbd' || name.includes('stc fun')) return 6;
-  if (site.id === 'site-khulnaflix' || name.includes('khulnaflix')) return 7;
-  return site.isPrimary ? 8 : 20;
+  if (url.includes('ftpbd.net') || name.includes('ftpbd')) return 5;
+  if (site.id === 'site-khulnaflix' || name.includes('khulnaflix')) return 6;
+  if (site.id === 'site-stctvbd' || name.includes('stc tv')) return 7;
+  if (site.id === 'site-stcfunbd' || name.includes('stc fun')) return 8;
+  return site.isPrimary ? 9 : 20;
 }
 
 function getFeaturedCardTheme(site: BdixSite): {
@@ -163,6 +164,7 @@ function getCatalogFilterKeyForSite(site: BdixSite, counts: Record<string, numbe
   if (site.id === 'site-discovery' || /discoveryftp/i.test(site.url)) candidates.unshift('Discovery FTP');
   if (site.id === 'site-circleftp' || /circleftp/i.test(site.url)) candidates.unshift('Circle FTP');
   if (site.id === 'site-dhakaflix-1' || /172\.16\.50\./.test(site.url)) candidates.unshift('DhakaFlix');
+  if (/ftpbd\.net/i.test(site.url) || /ftpbd/i.test(site.name)) candidates.unshift('FTPBD');
   for (const key of candidates) {
     if (counts[key] && counts[key] > 0) return key;
   }
@@ -234,7 +236,7 @@ export const FtpHubView: React.FC<FtpHubViewProps> = ({
         const bOnline = reachability[b.url]?.status === 'working' ? 1 : 0;
         return bOnline - aOnline;
       })
-      .slice(0, 10);
+      .slice(0, 18);
   }, [sites, reachability]);
 
   const scrollFeatured = (dir: -1 | 1) => {

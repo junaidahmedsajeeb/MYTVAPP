@@ -127,7 +127,11 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [usedBackup, setUsedBackup] = useState(false);
   const [usedProxy, setUsedProxy] = useState(false);
+  const [overrideStreamUrl, setOverrideStreamUrl] = useState<string | null>(null);
   const [retryNonce, setRetryNonce] = useState(0);
+  const triedUrlsRef = useRef<Set<string>>(new Set());
+  const smartResolveInFlightRef = useRef(false);
+  const activeChannelIdRef = useRef<string | null>(channel?.id || null);
   const [isMuted, setIsMuted] = useState(false);
   const [volume, setVolume] = useState(1);
   const [currentTime, setCurrentTime] = useState(0);
@@ -164,9 +168,11 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
   }, [mode]);
 
   const activeUrl =
-    channel && usedBackup && channel.backupUrl && isSafeHttpUrl(channel.backupUrl)
-      ? channel.backupUrl
-      : channel?.streamUrl || '';
+    overrideStreamUrl && isSafeHttpUrl(overrideStreamUrl)
+      ? overrideStreamUrl
+      : channel && usedBackup && channel.backupUrl && isSafeHttpUrl(channel.backupUrl)
+        ? channel.backupUrl
+        : channel?.streamUrl || '';
 
   const isEmbed = channel?.kind === 'embed';
 
@@ -220,6 +226,9 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
 
   // Reset state on channel switch
   useEffect(() => {
+    activeChannelIdRef.current = channel?.id || null;
+    smartResolveInFlightRef.current = false;
+    triedUrlsRef.current.clear();
     if (autoNextTimerRef.current) {
       window.clearTimeout(autoNextTimerRef.current);
       autoNextTimerRef.current = null;
@@ -227,6 +236,7 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
     setErrorMsg(null);
     setUsedBackup(false);
     setUsedProxy(false);
+    setOverrideStreamUrl(null);
     setRelayReason(null);
     setRetryNonce(0);
     setCurrentTime(0);
@@ -281,14 +291,50 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
       reachabilityStatusRef.current === 'unreachable' &&
       (reachabilitySourceRef.current === 'browser' ||
         (reachabilityAutoOffRef.current && isHttpsPage));
-    if (confirmedOffline && retryNonce === 0 && !usedBackup && !usedProxy) {
-      setIsBuffering(false);
+    if (confirmedOffline && retryNonce === 0 && !usedBackup && !usedProxy && !overrideStreamUrl) {
+      setIsBuffering(true);
       setIsPlaying(false);
-      setErrorMsg('Channel is currently offline or unreachable on this network.');
-      if (onAutoNextOfflineRef.current) {
-        autoNextTimerRef.current = window.setTimeout(() => {
-          onAutoNextOfflineRef.current?.(channel.id);
-        }, 400);
+      setErrorMsg(null);
+      triedUrlsRef.current.add(safeActiveUrl);
+      if (!smartResolveInFlightRef.current) {
+        smartResolveInFlightRef.current = true;
+        const excludeCsv = Array.from(triedUrlsRef.current).join(',');
+        fetch(
+          `/api/channels/smart-resolve?id=${encodeURIComponent(channel.id)}&exclude=${encodeURIComponent(excludeCsv)}`,
+          { cache: 'no-store' }
+        )
+          .then((r) => (r.ok ? r.json() : null))
+          .then(
+            (data: { found?: boolean; url?: string; channelName?: string } | null) => {
+              smartResolveInFlightRef.current = false;
+              if (activeChannelIdRef.current !== channel.id) return;
+              if (data?.found && data.url && isSafeHttpUrl(data.url) && !triedUrlsRef.current.has(data.url)) {
+                setUsedProxy(false);
+                setOverrideStreamUrl(data.url);
+                setErrorMsg(null);
+                showFeedbackRef.current(`Backup live: ${data.channelName || channel.name}`);
+                return;
+              }
+              setIsBuffering(false);
+              setErrorMsg('Channel is currently offline or unreachable on this network.');
+              if (onAutoNextOfflineRef.current) {
+                autoNextTimerRef.current = window.setTimeout(() => {
+                  onAutoNextOfflineRef.current?.(channel.id);
+                }, 400);
+              }
+            }
+          )
+          .catch(() => {
+            smartResolveInFlightRef.current = false;
+            if (activeChannelIdRef.current !== channel.id) return;
+            setIsBuffering(false);
+            setErrorMsg('Channel is currently offline or unreachable on this network.');
+            if (onAutoNextOfflineRef.current) {
+              autoNextTimerRef.current = window.setTimeout(() => {
+                onAutoNextOfflineRef.current?.(channel.id);
+              }, 400);
+            }
+          });
       }
       return cleanupPlayers;
     }
@@ -409,27 +455,90 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
         showFeedbackRef.current('Direct blocked — trying server relay');
         return;
       }
-      if (
-        !usedBackup &&
-        channel.backupUrl &&
-        isSafeHttpUrl(channel.backupUrl) &&
-        !(isNetworkUnreachable && isSameOriginBackup)
-      ) {
-        setUsedBackup(true);
-        setUsedProxy(false);
-        showFeedbackRef.current('Switched to backup stream');
+
+      // Mark this exact stream URL as failed for this channel session
+      triedUrlsRef.current.add(safeActiveUrl);
+
+      const finishOffline = () => {
+        if (activeChannelIdRef.current !== channel.id) return;
+        setIsBuffering(false);
+        setIsPlaying(false);
+        setErrorMsg(reason);
+        onStreamErrorReportRef.current?.(safeActiveUrl);
+        if (onAutoNextOfflineRef.current) {
+          showFeedbackRef.current('Offline — switching to next healthy channel');
+          autoNextTimerRef.current = window.setTimeout(() => {
+            onAutoNextOfflineRef.current?.(channel.id);
+          }, 850);
+        }
+      };
+
+      // Ask backend smart failover engine for ANY verified working backup stream of this SAME channel
+      // (e.g. if T-Sports drops mid-match, switch smoothly to another working T-Sports stream!)
+      if (!smartResolveInFlightRef.current) {
+        smartResolveInFlightRef.current = true;
+        const excludeCsv = Array.from(triedUrlsRef.current).join(',');
+        fetch(
+          `/api/channels/smart-resolve?id=${encodeURIComponent(channel.id)}&exclude=${encodeURIComponent(excludeCsv)}`,
+          { cache: 'no-store' }
+        )
+          .then((r) => (r.ok ? r.json() : null))
+          .then(
+            (
+              data: {
+                found?: boolean;
+                url?: string;
+                channelName?: string;
+                sourceName?: string;
+              } | null
+            ) => {
+              smartResolveInFlightRef.current = false;
+              if (activeChannelIdRef.current !== channel.id) return;
+              if (data?.found && data.url && isSafeHttpUrl(data.url) && !triedUrlsRef.current.has(data.url)) {
+                setUsedProxy(false);
+                setOverrideStreamUrl(data.url);
+                setErrorMsg(null);
+                showFeedbackRef.current(
+                  `Backup live: ${data.channelName || channel.name}`
+                );
+                return;
+              }
+              if (
+                !usedBackup &&
+                channel.backupUrl &&
+                isSafeHttpUrl(channel.backupUrl) &&
+                !triedUrlsRef.current.has(channel.backupUrl) &&
+                !(isNetworkUnreachable && isSameOriginBackup)
+              ) {
+                setUsedBackup(true);
+                setUsedProxy(false);
+                showFeedbackRef.current('Switched to backup stream');
+                return;
+              }
+              finishOffline();
+            }
+          )
+          .catch(() => {
+            smartResolveInFlightRef.current = false;
+            if (activeChannelIdRef.current !== channel.id) return;
+            if (
+              !usedBackup &&
+              channel.backupUrl &&
+              isSafeHttpUrl(channel.backupUrl) &&
+              !triedUrlsRef.current.has(channel.backupUrl) &&
+              !(isNetworkUnreachable && isSameOriginBackup)
+            ) {
+              setUsedBackup(true);
+              setUsedProxy(false);
+              showFeedbackRef.current('Switched to backup stream');
+              return;
+            }
+            finishOffline();
+          });
         return;
       }
-      setIsBuffering(false);
-      setIsPlaying(false);
-      setErrorMsg(reason);
-      onStreamErrorReportRef.current?.(safeActiveUrl);
-      if (onAutoNextOfflineRef.current) {
-        showFeedbackRef.current('Offline — switching to next healthy channel');
-        autoNextTimerRef.current = window.setTimeout(() => {
-          onAutoNextOfflineRef.current?.(channel.id);
-        }, 850);
-      }
+
+      finishOffline();
     };
 
     // Generous startup guard: only trigger if no manifest/frame arrives within 14s
