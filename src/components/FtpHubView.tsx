@@ -332,12 +332,20 @@ export const FtpHubView: React.FC<FtpHubViewProps> = ({
             className="flex items-stretch gap-3 overflow-x-auto no-scrollbar touch-scroll snap-x snap-mandatory pb-1"
           >
             {featuredPortals.map((site) => {
-              const st = siteStatusMeta(reachability[site.url]);
+              const rawStatus = siteStatusMeta(reachability[site.url]);
               const theme = getFeaturedCardTheme(site);
               const safeUrl = isSafeHttpUrl(site.url) ? site.url : '';
               const mirrorCount = site.backupUrls?.length || 0;
               const catalogKey = getCatalogFilterKeyForSite(site, catalogCounts);
               const movieCount = catalogKey ? catalogCounts[catalogKey] : 0;
+              const st =
+                movieCount > 0 && reachability[site.url]?.status === 'unreachable'
+                  ? {
+                      text: 'Online',
+                      className: 'text-emerald-400',
+                      dotClass: 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.75)]',
+                    }
+                  : rawStatus;
               const isSelected = catalogKey !== null && serverFilter === catalogKey;
 
               return (
@@ -383,26 +391,14 @@ export const FtpHubView: React.FC<FtpHubViewProps> = ({
                   </div>
 
                   <div className="pt-2.5 border-t border-white/10 flex items-center justify-between gap-2">
-                    {!site.supportsEmbed && safeUrl ? (
-                      <a
-                        href={safeUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1.5 text-xs font-semibold text-white hover:text-[#FDBA74] transition-colors"
-                      >
-                        <ExternalLink className="w-3.5 h-3.5 text-[#F97316]" />
-                        Open Direct
-                      </a>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => onOpenInside(site)}
-                        className="inline-flex items-center gap-1.5 text-xs font-semibold text-white hover:text-[#FDBA74] transition-colors"
-                      >
-                        <Play className="w-3.5 h-3.5 text-[#F97316] fill-current" />
-                        Browse
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      onClick={() => onOpenInside(site)}
+                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-white hover:text-[#FDBA74] transition-colors"
+                    >
+                      <Play className="w-3.5 h-3.5 text-[#F97316] fill-current" />
+                      Browse
+                    </button>
 
                     {catalogKey && movieCount > 0 ? (
                       <button
@@ -594,26 +590,14 @@ export const FtpHubView: React.FC<FtpHubViewProps> = ({
                   </button>
 
                   <div className="pt-2.5 border-t border-white/6 flex items-center justify-between gap-2">
-                    {!site.supportsEmbed && safeUrl ? (
-                      <a
-                        href={safeUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#F97316] hover:text-[#FDBA74] transition-colors"
-                      >
-                        <ExternalLink className="w-3.5 h-3.5" />
-                        Open Direct
-                      </a>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => onOpenInside(site)}
-                        className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#F97316] hover:text-[#FDBA74] transition-colors"
-                      >
-                        <Play className="w-3.5 h-3.5 fill-current" />
-                        Browse Portal
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      onClick={() => onOpenInside(site)}
+                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#F97316] hover:text-[#FDBA74] transition-colors"
+                    >
+                      <Play className="w-3.5 h-3.5 fill-current" />
+                      Browse Portal
+                    </button>
                     {safeUrl && (
                       <a
                         href={safeUrl}

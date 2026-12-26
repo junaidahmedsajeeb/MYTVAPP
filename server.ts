@@ -894,47 +894,92 @@ async function startServer() {
         }
       });
 
-      // Probe FTP sites by origin (quick TTFB check)
-      const siteByOrigin = new Map<string, string[]>();
+      // Probe FTP sites by origin (fast headers-only TTFB check with backup mirror fallback)
+      const siteGroups: { urls: string[]; probeCandidates: string[]; hasLiveMovies: boolean }[] = [];
+      const seenOrigins = new Set<string>();
       for (const s of db.sites) {
         if (!s.isActive || !isSafeHttpUrl(s.url)) continue;
         try {
           const parsed = new URL(s.url);
           if (!allowPrivate && isPrivateOrLocalHostname(parsed.hostname)) continue;
-          const list = siteByOrigin.get(parsed.origin) || [];
-          list.push(s.url);
-          siteByOrigin.set(parsed.origin, list);
+          const allUrls = Array.from(
+            new Set([s.url, ...(s.backupUrls || [])].filter((u) => {
+              if (!isSafeHttpUrl(u)) return false;
+              try {
+                const p = new URL(u);
+                return allowPrivate || !isPrivateOrLocalHostname(p.hostname);
+              } catch {
+                return false;
+              }
+            }))
+          ).slice(0, 3);
+          const groupKey = parsed.origin;
+          if (seenOrigins.has(groupKey)) {
+            const existing = siteGroups.find((g) => {
+              try { return new URL(g.urls[0]).origin === groupKey; } catch { return false; }
+            });
+            if (existing) existing.urls.push(s.url);
+            continue;
+          }
+          seenOrigins.add(groupKey);
+          const hasLiveMovies = lastLiveCatalog.some(
+            (m) => m.siteId === s.id || m.serverName.toLowerCase() === s.name.toLowerCase()
+          );
+          siteGroups.push({ urls: [s.url], probeCandidates: allUrls, hasLiveMovies });
         } catch {
           // ignore
         }
       }
-      const siteEntries = Array.from(siteByOrigin.values());
-      const siteWorkers = Array.from({ length: Math.min(3, siteEntries.length) }, async () => {
-        while (siteEntries.length > 0) {
-          const urls = siteEntries.shift();
-          if (!urls) break;
-          const start = Date.now();
-          const controller = new AbortController();
-          const timer = setTimeout(() => controller.abort(), 3000);
-          let entry: ServerReachabilityEntry;
-          try {
-            const resp = await fetch(urls[0], {
-              method: 'GET',
-              redirect: 'follow',
-              signal: controller.signal,
-              headers: { 'User-Agent': 'Mozilla/5.0 FanTaHealthCheck/1.0' },
-            });
-            const latencyMs = Math.max(1, Date.now() - start);
-            entry = resp.ok
-              ? { status: latencyMs > 1500 ? 'slow' : 'working', latencyMs, checkedAt: Date.now(), source: 'server' }
-              : { status: 'unreachable', checkedAt: Date.now(), source: 'server' };
-          } catch {
-            entry = { status: 'unreachable', checkedAt: Date.now(), source: 'server' };
-          } finally {
-            clearTimeout(timer);
+      const siteWorkers = Array.from({ length: Math.min(4, siteGroups.length) }, async () => {
+        while (siteGroups.length > 0) {
+          const group = siteGroups.shift();
+          if (!group) break;
+          let entry: ServerReachabilityEntry = {
+            status: 'unreachable',
+            checkedAt: Date.now(),
+            source: 'server',
+          };
+          for (const candidate of group.probeCandidates) {
+            const start = Date.now();
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), 7000);
+            try {
+              const resp = await fetch(candidate, {
+                method: 'GET',
+                redirect: 'follow',
+                signal: controller.signal,
+                headers: {
+                  'User-Agent':
+                    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+                  Accept: 'text/html,application/json,*/*;q=0.8',
+                },
+              });
+              const latencyMs = Math.max(1, Date.now() - start);
+              try {
+                await resp.body?.cancel();
+              } catch {
+                // ignore
+              }
+              if (resp.ok || resp.status === 401 || resp.status === 403 || resp.status === 405) {
+                entry = {
+                  status: latencyMs > 2500 ? 'slow' : 'working',
+                  latencyMs,
+                  checkedAt: Date.now(),
+                  source: 'server',
+                };
+                break;
+              }
+            } catch {
+              // try next mirror
+            } finally {
+              clearTimeout(timer);
+            }
+          }
+          if (entry.status === 'unreachable' && group.hasLiveMovies) {
+            entry = { status: 'slow', checkedAt: Date.now(), source: 'server' };
           }
           const patch: Record<string, ServerReachabilityEntry> = {};
-          for (const u of urls) {
+          for (const u of group.urls) {
             seenUrls.add(u);
             patch[u] = entry;
           }
@@ -3098,6 +3143,188 @@ async function startServer() {
     return out;
   };
 
+  // Extract catalog items from modern SPA JSON payloads (__NEXT_DATA__, JSON-LD, REST APIs)
+  const extractItemsFromJsonValue = (
+    root: unknown,
+    baseUrl: string,
+    site: BdixSite,
+    out: LiveCatalogRecord[],
+    seen: Set<string>,
+    depth = 0
+  ): void => {
+    if (!root || depth > 5 || out.length >= 42) return;
+    if (Array.isArray(root)) {
+      for (const el of root) {
+        if (out.length >= 42) break;
+        extractItemsFromJsonValue(el, baseUrl, site, out, seen, depth + 1);
+      }
+      return;
+    }
+    if (typeof root !== 'object') return;
+    const obj = root as Record<string, unknown>;
+    const rawTitle =
+      typeof obj.title === 'string'
+        ? obj.title
+        : typeof obj.name === 'string'
+          ? obj.name
+          : typeof obj.movie_name === 'string'
+            ? obj.movie_name
+            : '';
+    const rawPoster =
+      typeof obj.poster === 'string'
+        ? obj.poster
+        : typeof obj.posterUrl === 'string'
+          ? obj.posterUrl
+          : typeof obj.poster_path === 'string'
+            ? obj.poster_path
+            : typeof obj.image === 'string'
+              ? obj.image
+              : typeof obj.cover === 'string'
+                ? obj.cover
+                : typeof obj.thumbnail === 'string'
+                  ? obj.thumbnail
+                  : typeof obj.thumb === 'string'
+                    ? obj.thumb
+                    : '';
+    const rawLink =
+      typeof obj.url === 'string'
+        ? obj.url
+        : typeof obj.link === 'string'
+          ? obj.link
+          : typeof obj.href === 'string'
+            ? obj.href
+            : typeof obj.slug === 'string'
+              ? obj.slug
+              : typeof obj.content === 'string' && /^https?:\/\//i.test(obj.content)
+                ? obj.content
+                : '';
+
+    if (rawTitle && rawPoster && (rawLink || typeof obj.id === 'number' || typeof obj.id === 'string')) {
+      try {
+        const pageCandidate = rawLink
+          ? new URL(rawLink, baseUrl).toString()
+          : new URL(`/content/${encodeURIComponent(String(obj.id))}`, baseUrl).toString();
+        const posterCandidate =
+          rawPoster.startsWith('/') && !rawPoster.startsWith('//')
+            ? new URL(rawPoster, baseUrl).toString()
+            : rawPoster.startsWith('http')
+              ? rawPoster
+              : new URL(rawPoster, baseUrl).toString();
+        if (
+          isSafeHttpUrl(pageCandidate) &&
+          isSafeHttpUrl(posterCandidate) &&
+          !seen.has(pageCandidate) &&
+          !isGarbageCatalogItem(rawTitle, pageCandidate, posterCandidate)
+        ) {
+          const srvName = normalizeCatalogServerName(site);
+          const cleanTitle = sanitizeText(rawTitle.replace(/<[^>]+>/g, ''), 96);
+          const directFile =
+            typeof obj.content === 'string' && /\.(mp4|mkv|webm|m3u8|avi)(\?|$)/i.test(obj.content)
+              ? obj.content
+              : /\.(mp4|mkv|webm|m3u8|avi)(\?|$)/i.test(pageCandidate)
+                ? pageCandidate
+                : undefined;
+          if (directFile && isSafeHttpUrl(directFile)) {
+            registerResolvedMediaUrl(pageCandidate, directFile);
+          }
+          const yearRaw = obj.year ?? obj.release_year ?? cleanTitle;
+          const qualRaw = typeof obj.quality === 'string' ? obj.quality : cleanTitle;
+          const { firstSeenAt, isNew } = stampFirstSeen(pageCandidate, Date.now() - out.length * 1000);
+          seen.add(pageCandidate);
+          out.push({
+            id: `live-${site.id}-${crypto.createHash('md5').update(pageCandidate).digest('hex').slice(0, 8)}`,
+            title: cleanTitle,
+            subtitle: `Latest on ${srvName}`,
+            category: guessMediaCategory(
+              `${cleanTitle} ${typeof obj.type === 'string' ? obj.type : ''} ${typeof obj.category === 'string' ? obj.category : ''}`
+            ),
+            siteId: site.id,
+            serverName: srvName,
+            url: pageCandidate,
+            downloadUrl: directFile && isSafeHttpUrl(directFile) ? directFile : undefined,
+            posterUrl: toProxiedPosterUrl(posterCandidate),
+            year: extractYearTag(String(yearRaw || '')) || '2026',
+            quality: extractQualityTag(qualRaw) || '1080P',
+            language: site.isBdixOnly ? 'BDIX Direct' : 'HD Stream',
+            accentHex: site.id === 'site-discovery' ? '#A855F7' : '#F97316',
+            playableDirect: Boolean(directFile),
+            isLiveFetched: true,
+            isNew: isNew || out.length < 10,
+            firstSeenAt,
+          });
+        }
+      } catch {
+        // ignore invalid entry
+      }
+    }
+
+    for (const val of Object.values(obj)) {
+      if (out.length >= 42) break;
+      if (val && typeof val === 'object') {
+        extractItemsFromJsonValue(val, baseUrl, site, out, seen, depth + 1);
+      }
+    }
+  };
+
+  const parseEmbeddedJsonCatalog = (html: string, baseUrl: string, site: BdixSite): LiveCatalogRecord[] => {
+    const out: LiveCatalogRecord[] = [];
+    const seen = new Set<string>();
+    const scriptRe = /<script[^>]*?(?:id=["']__NEXT_DATA__["']|type=["']application\/ld\+json["'])[^>]*>([\s\S]*?)<\/script>/gi;
+    let m: RegExpExecArray | null;
+    while ((m = scriptRe.exec(html)) !== null && out.length < 42) {
+      try {
+        const parsed = JSON.parse(m[1].trim());
+        extractItemsFromJsonValue(parsed, baseUrl, site, out, seen, 0);
+      } catch {
+        // ignore invalid JSON script block
+      }
+    }
+    return out;
+  };
+
+  const tryFetchPortalApiCatalog = async (
+    origin: string,
+    site: BdixSite,
+    baseUrl: string
+  ): Promise<LiveCatalogRecord[]> => {
+    const endpoints = [
+      `${origin}/api/posts?limit=24`,
+      `${origin}/api/movies?limit=24`,
+      `${origin}/api/home`,
+      `${origin}/api/latest`,
+      `${origin}/api/v1/movies`,
+    ];
+    const out: LiveCatalogRecord[] = [];
+    const seen = new Set<string>();
+    for (const ep of endpoints) {
+      const ctrl = new AbortController();
+      const t = setTimeout(() => ctrl.abort(), 3200);
+      try {
+        const resp = await fetch(ep, {
+          signal: ctrl.signal,
+          headers: {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/126.0.0.0',
+            Accept: 'application/json',
+          },
+        });
+        if (!resp.ok) continue;
+        const ct = (resp.headers.get('content-type') || '').toLowerCase();
+        if (!ct.includes('json')) {
+          try { await resp.body?.cancel(); } catch { /* ignore */ }
+          continue;
+        }
+        const json = await resp.json();
+        extractItemsFromJsonValue(json, baseUrl, site, out, seen, 0);
+        if (out.length >= 6) return out;
+      } catch {
+        // try next endpoint
+      } finally {
+        clearTimeout(t);
+      }
+    }
+    return out;
+  };
+
   async function refreshLiveCatalog(force = false): Promise<LiveCatalogRecord[]> {
     const now = Date.now();
     // Reuse recent healthy cache for 2 minutes unless forced
@@ -3167,7 +3394,7 @@ async function startServer() {
           if (!allowBdixScrape && isPrivateOrLocalHostname(parsed.hostname)) continue;
 
           const controller = new AbortController();
-          const timer = setTimeout(() => controller.abort(), isShowtime ? 8000 : 5000);
+          const timer = setTimeout(() => controller.abort(), isShowtime ? 9500 : 9000);
           try {
             if (parsed.hostname.includes('blogspot.com')) {
               const feedResp = await fetch(
@@ -3293,11 +3520,19 @@ async function startServer() {
             const html = (await resp.text()).slice(0, 450_000);
             if (isDirectoryIndexHtml(html) || /<title>\s*site maintenance|on maintenance/i.test(html)) continue;
             const isTodayUpload = parsed.hostname.includes('showtimebd.com') && parsed.pathname.includes('today_upload');
-            const parsedCards = isTodayUpload
+            let parsedCards = isTodayUpload
               ? parseShowTimeTodayUpload(html, resp.url || parsed.toString(), site)
               : parsed.hostname.includes('discoveryftp.net')
                 ? parseDiscoveryFtpCards(html, resp.url || parsed.toString(), site)
                 : parsePosterHtmlCards(html, resp.url || parsed.toString(), site);
+            if (parsedCards.length < 4) {
+              const embedded = parseEmbeddedJsonCatalog(html, resp.url || parsed.toString(), site);
+              if (embedded.length > parsedCards.length) parsedCards = embedded;
+            }
+            if (parsedCards.length < 4 && !parsed.hostname.includes('showtimebd.com')) {
+              const apiCards = await tryFetchPortalApiCatalog(parsed.origin, site, resp.url || parsed.toString());
+              if (apiCards.length > 0) parsedCards = [...parsedCards, ...apiCards];
+            }
             if (parsedCards.length > 0) {
               pulled.push(...parsedCards);
               // Keep going for Showtime BD so we merge both Today Uploaded AND full category shelves
@@ -3734,17 +3969,18 @@ async function startServer() {
       return;
     }
     const cached = embedCheckCache.get(parsed.origin);
-    if (cached && Date.now() - cached.checkedAt < 10 * 60 * 1000) {
-      res.json({ ok: true, embedAllowed: cached.embedAllowed, reason: cached.reason });
+    const cacheTtl = cached?.embedAllowed === false && /verify/i.test(cached.reason || '') ? 60 * 1000 : 10 * 60 * 1000;
+    if (cached && Date.now() - cached.checkedAt < cacheTtl) {
+      res.json({ ok: true, embedAllowed: cached.embedAllowed, proxyAvailable: true, reason: cached.reason });
       return;
     }
     const allowBdixScrape = process.env.ALLOW_BDIX_SCRAPE === 'true';
     if (!allowBdixScrape && isPrivateOrLocalHostname(parsed.hostname)) {
-      res.json({ ok: true, embedAllowed: true });
+      res.json({ ok: true, embedAllowed: true, proxyAvailable: true });
       return;
     }
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 3500);
+    const timer = setTimeout(() => controller.abort(), 7000);
     try {
       const resp = await fetch(parsed.toString(), {
         method: 'GET',
@@ -3757,6 +3993,11 @@ async function startServer() {
       });
       const xfo = (resp.headers.get('x-frame-options') || '').toLowerCase();
       const csp = (resp.headers.get('content-security-policy') || '').toLowerCase();
+      try {
+        await resp.body?.cancel();
+      } catch {
+        // ignore
+      }
       const hasFrameAncestorsBlock = /frame-ancestors\s+(?:'none'|'self'|https?:)/i.test(csp);
       const headerBlocked =
         xfo.includes('deny') ||
@@ -3768,22 +4009,221 @@ async function startServer() {
       const entry = {
         embedAllowed: !blocked,
         reason: headerBlocked
-          ? 'This portal restricts embedded viewing for security. Open it directly in a new tab.'
+          ? 'This portal restricts direct iframe headers — opening through FanTa proxy.'
           : statusBlocked
-            ? `This portal returned HTTP ${resp.status} inside the viewer. Open it directly in your browser.`
+            ? `Portal returned HTTP ${resp.status} — trying FanTa proxy.`
             : undefined,
         checkedAt: Date.now(),
       };
       embedCheckCache.set(parsed.origin, entry);
-      res.json({ ok: true, embedAllowed: entry.embedAllowed, reason: entry.reason });
+      res.json({ ok: true, embedAllowed: entry.embedAllowed, proxyAvailable: true, reason: entry.reason });
     } catch {
       const entry = {
         embedAllowed: false,
-        reason: 'Could not verify embedded frame support for this portal. Tap Open below to launch it directly in your browser.',
+        reason: 'Direct frame check timed out — switching to FanTa proxy automatically.',
         checkedAt: Date.now(),
       };
       embedCheckCache.set(parsed.origin, entry);
-      res.json({ ok: true, embedAllowed: false, reason: entry.reason });
+      res.json({ ok: true, embedAllowed: false, proxyAvailable: true, reason: entry.reason });
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+
+  // SSRF-safe server-side portal reverse proxy: strips X-Frame-Options / CSP frame-ancestors
+  // and bypasses HTTP-on-HTTPS mixed-content blocks so registered FTP portals open seamlessly inside FanTa.
+  const isAllowedPortalProxyHost = (hostname: string): boolean => {
+    const h = hostname.toLowerCase().replace(/^www\./, '');
+    if (isBlockedSsrfHost(h)) return false;
+    if (isAllowedCatalogPageHost(h)) return true;
+    if (allowedResolvedMediaHosts.has(h)) return true;
+    if (h.endsWith('.tmdb.org') || h === 'tmdb.org' || h.endsWith('.themoviedb.org')) return true;
+    return false;
+  };
+
+  const toPortalProxyUrl = (absUrl: string): string => {
+    if (/\.(mp4|m4v|webm|mkv|m3u8|avi|mov|flv)(\?|$|#)/i.test(absUrl)) {
+      return `/api/catalog/stream?url=${encodeURIComponent(absUrl)}`;
+    }
+    return `/api/portal/proxy?url=${encodeURIComponent(absUrl)}`;
+  };
+
+  const rewriteProxiedAttrUrl = (rawVal: string, baseUrl: string): string => {
+    const trimmed = rawVal.trim();
+    if (
+      !trimmed ||
+      trimmed.startsWith('#') ||
+      trimmed.startsWith('/api/portal/proxy') ||
+      trimmed.startsWith('/api/catalog/stream') ||
+      /^(javascript:|mailto:|tel:|data:|blob:|about:)/i.test(trimmed)
+    ) {
+      return rawVal;
+    }
+    let abs: URL;
+    try {
+      abs = new URL(trimmed, baseUrl);
+    } catch {
+      return rawVal;
+    }
+    if (abs.protocol !== 'http:' && abs.protocol !== 'https:') return rawVal;
+    if (isBlockedSsrfHost(abs.hostname)) return '#';
+    // Only proxy registered portal/media hosts; leave external public CDNs direct
+    if (isAllowedPortalProxyHost(abs.hostname)) {
+      return toPortalProxyUrl(abs.toString());
+    }
+    return abs.toString();
+  };
+
+  app.get('/api/portal/proxy', async (req, res) => {
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+    if (!rawUrl || !isSafeHttpUrl(rawUrl)) {
+      res.status(400).send('Invalid URL.');
+      return;
+    }
+    let currentUrl: URL;
+    try {
+      currentUrl = new URL(rawUrl);
+    } catch {
+      res.status(400).send('Invalid URL.');
+      return;
+    }
+    if (isBlockedSsrfHost(currentUrl.hostname) || !isAllowedPortalProxyHost(currentUrl.hostname)) {
+      res.status(403).send('Host not allowed by portal proxy.');
+      return;
+    }
+    const allowBdixScrape = process.env.ALLOW_BDIX_SCRAPE === 'true';
+    if (!allowBdixScrape && isPrivateOrLocalHostname(currentUrl.hostname)) {
+      res.status(403).send('Private BDIX addresses require ALLOW_BDIX_SCRAPE=true on your LAN server.');
+      return;
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 14000);
+    res.on('close', () => {
+      if (!res.writableEnded) controller.abort();
+    });
+
+    try {
+      let upstream: globalThis.Response | null = null;
+      let finalUrl = currentUrl.toString();
+      const baseHost = currentUrl.hostname.toLowerCase().replace(/^www\./, '');
+      const baseParts = baseHost.split('.');
+      const rootDomain = baseParts.length >= 2 ? baseParts.slice(-2).join('.') : baseHost;
+
+      for (let hop = 0; hop < 4; hop++) {
+        const parsedHop = new URL(finalUrl);
+        if (isBlockedSsrfHost(parsedHop.hostname)) {
+          res.status(403).send('Blocked redirect target.');
+          return;
+        }
+        if (!allowBdixScrape && isPrivateOrLocalHostname(parsedHop.hostname)) {
+          res.status(403).send('Private redirect target blocked.');
+          return;
+        }
+        const headers: Record<string, string> = {
+          'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+          Accept: String(req.headers.accept || '*/*'),
+          'Accept-Language': 'en-US,en;q=0.9',
+          Referer: `${parsedHop.origin}/`,
+        };
+        if (typeof req.headers.range === 'string') {
+          headers.Range = req.headers.range;
+        }
+        upstream = await fetch(finalUrl, {
+          method: 'GET',
+          redirect: 'manual',
+          signal: controller.signal,
+          headers,
+        });
+        if (upstream.status >= 300 && upstream.status < 400) {
+          const loc = upstream.headers.get('location');
+          if (!loc) break;
+          const next = new URL(loc, finalUrl);
+          if (isBlockedSsrfHost(next.hostname)) {
+            res.status(403).send('Blocked redirect host.');
+            return;
+          }
+          const nextClean = next.hostname.toLowerCase().replace(/^www\./, '');
+          if (nextClean === rootDomain || nextClean.endsWith('.' + rootDomain)) {
+            allowedResolvedMediaHosts.add(nextClean);
+          } else if (!isAllowedPortalProxyHost(nextClean)) {
+            res.status(403).send('Cross-domain redirect not allowed.');
+            return;
+          }
+          try { await upstream.body?.cancel(); } catch { /* ignore */ }
+          finalUrl = next.toString();
+          continue;
+        }
+        break;
+      }
+
+      if (!upstream) {
+        res.status(502).send('Portal unreachable.');
+        return;
+      }
+
+      const ct = (upstream.headers.get('content-type') || 'application/octet-stream').toLowerCase();
+      // Never pass framing-restriction headers through
+      res.removeHeader('X-Frame-Options');
+      res.removeHeader('Content-Security-Policy');
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('Referrer-Policy', 'no-referrer');
+
+      if (ct.includes('text/html')) {
+        const html = (await upstream.text()).slice(0, 2_000_000);
+        // Strip meta X-Frame-Options / CSP frame-ancestors tags
+        let rewritten = html
+          .replace(/<meta[^>]+http-equiv=["']?(?:content-security-policy|x-frame-options)["']?[^>]*>/gi, '')
+          .replace(
+            /\b(href|src|action|data-src|poster)=["']([^"']+)["']/gi,
+            (_m, attr: string, val: string) => `${attr}="${rewriteProxiedAttrUrl(val, finalUrl)}"`
+          )
+          .replace(
+            /\b(href|src|action|data-src|poster)=([^\s>"']+)/gi,
+            (match, attr: string, val: string) => {
+              if (val.startsWith('"') || val.startsWith("'")) return match;
+              return `${attr}="${rewriteProxiedAttrUrl(val, finalUrl)}"`;
+            }
+          );
+
+        const navShim = `<script>(function(){try{var B=${JSON.stringify(finalUrl).replace(/</g, '\\u003c')};function px(u){try{if(!u||typeof u!=='string')return u;if(u.indexOf('/api/portal/proxy')===0||u.indexOf('/api/catalog/stream')===0)return u;if(/^(data:|blob:|javascript:|mailto:|#)/i.test(u))return u;var a=new URL(u,B);if(a.protocol!=='http:'&&a.protocol!=='https:')return u;if(/\\.(mp4|m4v|webm|mkv|m3u8|avi|mov)(\\?|$|#)/i.test(a.pathname))return '/api/catalog/stream?url='+encodeURIComponent(a.href);return '/api/portal/proxy?url='+encodeURIComponent(a.href);}catch(e){return u;}}var origOpen=window.open;window.open=function(u){return origOpen?origOpen.call(window,px(String(u||'')),'_blank','noopener'):null;};document.addEventListener('click',function(ev){var el=ev.target&&ev.target.closest?ev.target.closest('a[href]'):null;if(!el)return;var h=el.getAttribute('href')||'';if(!h||h.indexOf('/api/portal/proxy')===0||h.indexOf('/api/catalog/stream')===0||/^(#|javascript:|mailto:)/i.test(h))return;ev.preventDefault();location.href=px(h);},true);}catch(e){}})();</script>`;
+        if (/<head[^>]*>/i.test(rewritten)) {
+          rewritten = rewritten.replace(/<head[^>]*>/i, (tag) => `${tag}${navShim}`);
+        } else {
+          rewritten = `${navShim}${rewritten}`;
+        }
+        res.status(upstream.status).setHeader('Content-Type', 'text/html; charset=utf-8').send(rewritten);
+        return;
+      }
+
+      if (ct.includes('text/css')) {
+        const css = (await upstream.text()).slice(0, 1_000_000);
+        const rewrittenCss = css.replace(/url\(\s*["']?([^"')]+)["']?\s*\)/gi, (_m, u: string) => {
+          return `url("${rewriteProxiedAttrUrl(u, finalUrl)}")`;
+        });
+        res.status(upstream.status).setHeader('Content-Type', 'text/css; charset=utf-8').send(rewrittenCss);
+        return;
+      }
+
+      res.status(upstream.status);
+      res.setHeader('Content-Type', upstream.headers.get('content-type') || 'application/octet-stream');
+      const acceptRanges = upstream.headers.get('accept-ranges');
+      const contentRange = upstream.headers.get('content-range');
+      const contentLength = upstream.headers.get('content-length');
+      if (acceptRanges) res.setHeader('Accept-Ranges', acceptRanges);
+      if (contentRange) res.setHeader('Content-Range', contentRange);
+      if (contentLength) res.setHeader('Content-Length', contentLength);
+      if (upstream.body) {
+        const { Readable } = await import('node:stream');
+        Readable.fromWeb(upstream.body as unknown as import('node:stream/web').ReadableStream<Uint8Array>).pipe(res);
+      } else {
+        res.end();
+      }
+    } catch {
+      if (!res.headersSent) {
+        res.status(502).send('Portal temporarily unreachable through FanTa proxy.');
+      }
     } finally {
       clearTimeout(timer);
     }

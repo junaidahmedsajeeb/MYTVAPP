@@ -33,6 +33,8 @@ export const PortalViewerModal: React.FC<PortalViewerModalProps> = ({
   const [copied, setCopied] = useState(false);
   const [frameLoading, setFrameLoading] = useState(true);
   const [showCodecTip, setShowCodecTip] = useState(true);
+  const [viewerMode, setViewerMode] = useState<'direct' | 'proxy'>('direct');
+  const [manualMode, setManualMode] = useState(false);
   const [embedStatus, setEmbedStatus] = useState<{
     checking: boolean;
     allowed: boolean;
@@ -42,30 +44,31 @@ export const PortalViewerModal: React.FC<PortalViewerModalProps> = ({
   useEffect(() => {
     if (!site) {
       setActiveUrl('');
+      setViewerMode('direct');
+      setManualMode(false);
       setEmbedStatus({ checking: false, allowed: true });
       return;
     }
     const startUrl = initialUrl && isSafeHttpUrl(initialUrl) ? initialUrl : site.url;
     setActiveUrl(startUrl);
+    setManualMode(false);
     setFrameLoading(true);
     setShowCodecTip(true);
   }, [site?.id, initialUrl, site?.url]);
 
   useEffect(() => {
     if (!site) return;
+    if (manualMode) return;
     const target = activeUrl && isSafeHttpUrl(activeUrl) ? activeUrl : site.url;
-    if (!site.supportsEmbed || /discoveryftp\.net|stctvbd\.com/i.test(target)) {
-      setEmbedStatus({
-        checking: false,
-        allowed: false,
-        reason: `${site.name} blocks embedded viewing. Tap Open below to launch directly in your browser.`,
-      });
-      setFrameLoading(false);
-      return;
-    }
-    if (typeof window !== 'undefined' && window.location.protocol === 'https:' && target.startsWith('http://')) {
-      setEmbedStatus({ checking: false, allowed: false });
-      setFrameLoading(false);
+    const isMixed =
+      typeof window !== 'undefined' &&
+      window.location.protocol === 'https:' &&
+      target.startsWith('http://');
+    if (isMixed || !site.supportsEmbed || /discoveryftp\.net|stctvbd\.com|showtimebd\.com/i.test(target)) {
+      // Automatically route through FanTa's frame-header-stripping reverse proxy — no dead ends!
+      setViewerMode('proxy');
+      setEmbedStatus({ checking: false, allowed: true });
+      setFrameLoading(true);
       return;
     }
 
@@ -76,20 +79,26 @@ export const PortalViewerModal: React.FC<PortalViewerModalProps> = ({
       .then((data: { embedAllowed?: boolean; reason?: string } | null) => {
         if (cancelled) return;
         if (data && data.embedAllowed === false) {
-          setEmbedStatus({ checking: false, allowed: false, reason: data.reason });
-          setFrameLoading(false);
+          setViewerMode('proxy');
+          setEmbedStatus({ checking: false, allowed: true, reason: data.reason });
+          setFrameLoading(true);
         } else {
+          setViewerMode('direct');
           setEmbedStatus({ checking: false, allowed: true });
         }
       })
       .catch(() => {
-        if (!cancelled) setEmbedStatus({ checking: false, allowed: true });
+        if (!cancelled) {
+          setViewerMode('proxy');
+          setEmbedStatus({ checking: false, allowed: true });
+          setFrameLoading(true);
+        }
       });
 
     return () => {
       cancelled = true;
     };
-  }, [site, activeUrl]);
+  }, [site, activeUrl, manualMode]);
 
   useEffect(() => {
     if (!site) return;
@@ -108,7 +117,12 @@ export const PortalViewerModal: React.FC<PortalViewerModalProps> = ({
     typeof window !== 'undefined' &&
     window.location.protocol === 'https:' &&
     urlToOpen.startsWith('http://');
-  const cannotEmbed = !site.supportsEmbed || isMixedContent || !embedStatus.allowed;
+  const effectiveMode: 'direct' | 'proxy' = isMixedContent ? 'proxy' : viewerMode;
+  const frameSrc =
+    effectiveMode === 'proxy'
+      ? `/api/portal/proxy?url=${encodeURIComponent(urlToOpen)}`
+      : urlToOpen;
+  const cannotEmbed = !isSafe;
 
   const isOnPortalRoot = urlToOpen === site.url;
   const allMirrors = Array.from(
@@ -123,6 +137,14 @@ export const PortalViewerModal: React.FC<PortalViewerModalProps> = ({
 
   const handleReload = () => {
     setFrameLoading(true);
+    setReloadTick((n) => n + 1);
+  };
+
+  const handleToggleMode = () => {
+    if (isMixedContent) return;
+    setManualMode(true);
+    setFrameLoading(true);
+    setViewerMode((m) => (m === 'proxy' ? 'direct' : 'proxy'));
     setReloadTick((n) => n + 1);
   };
 
@@ -196,6 +218,21 @@ export const PortalViewerModal: React.FC<PortalViewerModalProps> = ({
               <span className="hidden md:inline">Portal Home</span>
             </button>
           )}
+          {!isMixedContent && (
+            <button
+              type="button"
+              onClick={handleToggleMode}
+              title={effectiveMode === 'proxy' ? 'Switch to Direct frame' : 'Switch to FanTa Proxy frame'}
+              aria-label="Toggle proxy or direct view"
+              className={`inline-flex items-center h-9 px-2.5 rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                effectiveMode === 'proxy'
+                  ? 'bg-[#F97316]/18 text-[#FDBA74] border border-[#F97316]/40 hover:bg-[#F97316]/28'
+                  : 'bg-white/6 hover:bg-white/12 text-slate-300 border border-transparent'
+              }`}
+            >
+              {effectiveMode === 'proxy' ? 'Proxy' : 'Direct'}
+            </button>
+          )}
           <button
             type="button"
             onClick={handleReload}
@@ -203,7 +240,7 @@ export const PortalViewerModal: React.FC<PortalViewerModalProps> = ({
             aria-label="Reload"
             className="inline-flex items-center justify-center h-9 w-9 rounded-lg bg-white/6 hover:bg-white/12 text-slate-200 transition-colors"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${frameLoading && !isMixedContent && site.supportsEmbed ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`w-3.5 h-3.5 ${frameLoading && !cannotEmbed ? 'animate-spin' : ''}`} />
           </button>
           <button
             type="button"
@@ -344,16 +381,20 @@ export const PortalViewerModal: React.FC<PortalViewerModalProps> = ({
               </div>
             )}
             <iframe
-              key={`${urlToOpen}-${reloadTick}`}
-              src={urlToOpen}
+              key={`${effectiveMode}-${urlToOpen}-${reloadTick}`}
+              src={frameSrc}
               title={site.name}
               onLoad={() => setFrameLoading(false)}
               className={`w-full h-full border-0 bg-[#080A0F] transition-opacity duration-200 ${
                 frameLoading ? 'opacity-0' : 'opacity-100'
               }`}
               allow="autoplay; fullscreen; picture-in-picture; encrypted-media"
-              sandbox="allow-scripts allow-same-origin allow-forms allow-downloads allow-popups allow-presentation"
-              referrerPolicy="no-referrer-when-downgrade"
+              sandbox={
+                effectiveMode === 'proxy'
+                  ? 'allow-scripts allow-forms allow-downloads allow-popups allow-presentation'
+                  : 'allow-scripts allow-same-origin allow-forms allow-downloads allow-popups allow-presentation'
+              }
+              referrerPolicy="no-referrer"
             />
             {showCodecTip && isSafe && !frameLoading && (
               <div className="absolute bottom-3 inset-x-3 sm:inset-x-auto sm:right-4 z-20 flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl bg-[#0D1117]/95 border border-white/12 shadow-xl max-w-md sm:max-w-sm">
