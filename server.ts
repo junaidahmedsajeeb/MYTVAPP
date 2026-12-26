@@ -1074,6 +1074,119 @@ async function startServer() {
     firstSeenAt: number;
   }
 
+  const decodeCatalogPosterUrl = (raw?: string): string => {
+    const src = (raw || '').trim();
+    if (!src) return '';
+    if (src.startsWith('/api/catalog/poster?url=')) {
+      try {
+        return decodeURIComponent(src.slice('/api/catalog/poster?url='.length));
+      } catch {
+        return src;
+      }
+    }
+    try {
+      return decodeURIComponent(src);
+    } catch {
+      return src;
+    }
+  };
+
+  const isDirectoryIndexHtml = (html: string): boolean => {
+    const sample = html.slice(0, 40_000);
+    return (
+      /powered\s+by\s+h5ai|content=["']h5ai|\/_h5ai\//i.test(sample) ||
+      /<title>\s*Index of\s+\//i.test(sample) ||
+      /Welcome to nginx!|index\.nginx-debian\.html/i.test(sample) ||
+      (/<h1>\s*Index of\s+\//i.test(sample) && /Parent Directory/i.test(sample))
+    );
+  };
+
+  const isIndexOnlyScrapeHost = (urlStr: string): boolean => {
+    try {
+      const host = new URL(urlStr).hostname.toLowerCase();
+      return (
+        host === 'index.circleftp.net' ||
+        host === 'index1.circleftp.net' ||
+        host === 'index2.circleftp.net' ||
+        host === 'media.ftpbd.net' ||
+        host === 'server2.ftpbd.net' ||
+        host === 'server3.ftpbd.net' ||
+        host === 'server4.ftpbd.net'
+      );
+    } catch {
+      return false;
+    }
+  };
+
+  const isGarbageCatalogItem = (
+    titleInput: string,
+    rawHrefInput: string,
+    rawPosterInput?: string
+  ): boolean => {
+    const title = (titleInput || '').trim();
+    const rawHref = (rawHrefInput || '').trim();
+    const rawPoster = decodeCatalogPosterUrl(rawPosterInput);
+    const hrefPath = rawHref.split(/[?#]/)[0].toLowerCase();
+    const posterPath = rawPoster.split(/[?#]/)[0].toLowerCase();
+
+    if (!title || title.length < 2 || title.length > 96) return true;
+    if (title.includes('⚠️') || /[\u26a0\u274c\u2705]/.test(title)) return true;
+
+    // Reject raw file extensions & placeholder titles
+    if (
+      /^(file|file--server|ip\.php|online-tv|parent directory|cam-?rip|hd|4k|web-?dl|hdrip|movies|series|anime|games|bangla|hindi|english|dual|korean|tamil|telugu|attention|home|login|register|contact|about|menu|search|privacy|terms|view all|name|last modified|size|description|next|prev|previous|circleftp\.net|logo|main|new|live|old|ftp|tv|advertisement|dflix|discovery|software)$/i.test(
+        title
+      ) ||
+      /^(page\s+\d+|server\s+\d+)$/i.test(title) ||
+      /\.(txt|php|html?|jpe?g|png|gif|webp|css|js|json|xml|zip|rar|nfo|srt|ico|svg)$/i.test(title) ||
+      /^[a-f0-9]{16,}(?:[._-]|$)/i.test(title) ||
+      /^img[_-]?\d{6,}/i.test(title) ||
+      /user[-_]?avatar|profile[-_]?png|index\.nginx|debian\.html|powered by h5ai/i.test(title) ||
+      /\b(new server fast searching|hd server hd movies only|advertisement|sponsored|discount)\b/i.test(title)
+    ) {
+      return true;
+    }
+
+    // Reject raw directory / script / image hrefs (allow movie detail pages & direct video files)
+    const isDirectVideo = /\.(mp4|mkv|webm|m3u8|m4v|avi|mov)$/i.test(hrefPath);
+    if (
+      !isDirectVideo &&
+      (/\.(php|txt|html?|jpe?g|png|gif|webp|css|js|json|xml|zip|rar|apk|exe|iso|nfo|srt|cgi|svg|ico)$/i.test(
+        hrefPath
+      ) ||
+        /\/(_h5ai|icons|wp-content\/uploads\/.*\.(gif|svg))(\/|$)/i.test(hrefPath) ||
+        /nginx|debian|apache|ip\.php/i.test(hrefPath))
+    ) {
+      return true;
+    }
+
+    // Reject icon/gif/svg/placeholder posters (checked on RAW decoded URL, never %2F-encoded!)
+    if (!rawPoster || !/^https?:\/\//i.test(rawPoster)) return true;
+    if (
+      /\.(gif|svg|ico)$/i.test(posterPath) ||
+      /\/(icons|_h5ai|svg|favicons?|avatars?|ads?-?image|placeholders?|badges?)(\/|$)/i.test(
+        rawPoster
+      ) ||
+      /\/image\/(circle|main|logo|new|hd|ads?-?image)\b/i.test(rawPoster) ||
+      /(no[-_]?image|no[-_]?poster|folder|blank|back|unknown|cam[-_]?rip|film[-_]?reel|movie[-_]?icon|default[-_]?thumb|avatar|user[-_]?avatar|spinner|loader)\.(png|jpe?g|webp|gif|svg|ico)/i.test(
+        rawPoster
+      ) ||
+      /\/(logo|favicon|icon|avatar|cam-?rip)\b/i.test(posterPath)
+    ) {
+      return true;
+    }
+
+    return false;
+  };
+
+  const normalizeCatalogServerName = (site: BdixSite): string => {
+    if (site.id === 'site-showtime' || /showtimebd\.com/i.test(site.url)) return 'Showtime BD';
+    if (site.id === 'site-discovery' || /discoveryftp\.net/i.test(site.url)) return 'Discovery FTP';
+    if (site.id === 'site-circleftp' || /circleftp\.net/i.test(site.url)) return 'Circle FTP';
+    if (site.id === 'site-dhakaflix-1' || /172\.16\.50\./.test(site.url)) return 'DhakaFlix';
+    return site.name;
+  };
+
   const CATALOG_CACHE_FILE = path.resolve(DATA_DIR, 'catalog-cache.json');
   let catalogFirstSeen = new Map<string, number>();
   let lastLiveCatalog: LiveCatalogRecord[] = [];
@@ -1090,9 +1203,12 @@ async function startServer() {
         catalogFirstSeen = new Map(Object.entries(parsedCache.firstSeen));
       }
       if (Array.isArray(parsedCache.items)) {
-        lastLiveCatalog = parsedCache.items;
+        // Purge any legacy garbage entries (e.g. /icons/*.gif, ip.php, FILE, CAM-RIP) on boot
+        lastLiveCatalog = parsedCache.items.filter(
+          (item) => !isGarbageCatalogItem(item.title, item.url, item.posterUrl)
+        );
       }
-      if (typeof parsedCache.syncedAt === 'number') {
+      if (typeof parsedCache.syncedAt === 'number' && lastLiveCatalog.length >= 10) {
         lastCatalogSyncAt = parsedCache.syncedAt;
       }
     }
@@ -2158,14 +2274,16 @@ async function startServer() {
       const year = extractYearTag(rawTitle) || '2026';
       const quality = extractQualityTag(rawTitle) || 'HD';
       const cleanTitle = rawTitle.replace(/\(\d{4}\)/g, '').replace(/\b(WEB-?DL|HDTC|CAMRIP|HDRIP|BLURAY|4K|1080P|720P)\b/gi, '').replace(/\s{2,}/g, ' ').trim();
+      const finalTitle = cleanTitle || rawTitle;
+      if (isGarbageCatalogItem(finalTitle, absUrl, absPoster)) continue;
       const { firstSeenAt, isNew } = stampFirstSeen(absUrl, now - out.length * 1000);
       out.push({
         id: `live-${site.id}-${crypto.createHash('md5').update(absUrl).digest('hex').slice(0, 8)}`,
-        title: cleanTitle || rawTitle,
-        subtitle: `Trending now on ${site.name}`,
+        title: finalTitle,
+        subtitle: `Trending now on ${normalizeCatalogServerName(site)}`,
         category: guessMediaCategory(rawTitle),
         siteId: site.id,
-        serverName: site.name,
+        serverName: normalizeCatalogServerName(site),
         url: absUrl,
         posterUrl: toProxiedPosterUrl(absPoster),
         year,
@@ -2236,15 +2354,18 @@ async function startServer() {
             .replace(/\s{2,}/g, ' ')
             .trim() || rawTitle;
 
+        if (isGarbageCatalogItem(cleanTitle, absUrl, absPoster)) continue;
+
         seen.add(absUrl);
+        const srvName = normalizeCatalogServerName(site);
         const { firstSeenAt, isNew } = stampFirstSeen(absUrl, now - (out.length + 1) * 1000);
         out.push({
           id: `live-${site.id}-${crypto.createHash('md5').update(absUrl).digest('hex').slice(0, 8)}`,
           title: cleanTitle,
-          subtitle: `${heading} · Live from ${site.name}`,
+          subtitle: `${heading} · Live from ${srvName}`,
           category: isTrending ? guessMediaCategory(rawTitle) : category,
           siteId: site.id,
-          serverName: site.name,
+          serverName: srvName,
           url: absUrl,
           posterUrl: toProxiedPosterUrl(absPoster),
           year,
@@ -2263,16 +2384,18 @@ async function startServer() {
   };
 
   const parsePosterHtmlCards = (html: string, baseUrl: string, site: BdixSite): LiveCatalogRecord[] => {
+    if (isDirectoryIndexHtml(html)) return [];
     if (baseUrl.includes('showtimebd.com') && html.includes('single_movie')) {
       return parseShowTimeSections(html, baseUrl, site);
     }
     const out: LiveCatalogRecord[] = [];
     const seen = new Set<string>();
     const now = Date.now();
-    // Match anchor cards (works for MovieHaat, DFlix/DiscoveryFTP, CircleFTP & generic FTP indexes)
+    const srvName = normalizeCatalogServerName(site);
+    // Match anchor cards (works for MovieHaat, DFlix/DiscoveryFTP, CircleFTP & modern movie portals)
     const anchorRegex = /<a\s+[^>]*href=["']([^"'#]+)["'][^>]*>([\s\S]*?)<\/a>/gi;
     let match: RegExpExecArray | null;
-    while ((match = anchorRegex.exec(html)) !== null && out.length < 30) {
+    while ((match = anchorRegex.exec(html)) !== null && out.length < 36) {
       const rawHref = match[1].trim();
       const innerHtml = match[2];
       const surrounding = html.slice(Math.max(0, match.index - 220), Math.min(html.length, match.index + match[0].length + 220));
@@ -2292,24 +2415,16 @@ async function startServer() {
         innerHtml.match(/url\(["']?([^"')]+)["']?\)/i) ||
         surrounding.match(/url\(["']?([^"')]+)["']?\)/i);
 
-      let posterUrl: string | undefined;
+      let rawPosterUrl = '';
       if (imgMatch?.[1] && !imgMatch[1].startsWith('data:')) {
         try {
-          const pAbs = new URL(imgMatch[1], baseUrl).toString();
-          if (isSafeHttpUrl(pAbs)) posterUrl = toProxiedPosterUrl(pAbs);
+          const pAbs = new URL(imgMatch[1].trim(), baseUrl).toString();
+          if (isSafeHttpUrl(pAbs)) rawPosterUrl = pAbs;
         } catch {
           // ignore
         }
       }
-
-      if (!posterUrl) continue; // Only include items with real poster thumbnails!
-      if (
-        /\/icons\/[^/]+\.gif(\?|$)/i.test(posterUrl) ||
-        /\/(favicon|folder|blank|back|unknown)\.(gif|png|ico)(\?|$)/i.test(posterUrl) ||
-        /\.(html?|php|cgi)$/i.test(absUrl.split('?')[0]) && /nginx|debian|apache|index\./i.test(absUrl)
-      ) {
-        continue;
-      }
+      if (!rawPosterUrl) continue;
 
       const altMatch = innerHtml.match(/alt=["']([^"']{3,90})["']/i);
       const rawText = innerHtml
@@ -2322,20 +2437,6 @@ async function startServer() {
         .replace(/\/$/, '');
 
       const titleCandidate = (rawText.length >= 3 ? rawText : altMatch?.[1] || '').trim();
-      if (!titleCandidate || titleCandidate.length < 3 || titleCandidate.length > 90) continue;
-      if (
-        /^(home|login|register|contact|about|menu|search|privacy|terms|view all|parent directory|name|last modified|size|description|movies|series|next|prev|previous|page \d+|circleftp\.net|logo|main|new|live|old|ftp|tv|server \d+|advertisement|file--server|index\.nginx-debian\.html)$/i.test(
-          titleCandidate
-        ) ||
-        /\.html?$/i.test(titleCandidate) ||
-        /\b(new server fast searching|hd server hd movies only|advertisement|sponsored)\b/i.test(
-          titleCandidate
-        ) ||
-        /\/image\/(circle|main|logo|new|hd|ads-?image)\b/i.test(posterUrl)
-      ) {
-        continue;
-      }
-
       const plainContext = surrounding.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
       const year = extractYearTag(titleCandidate) || extractYearTag(plainContext);
       const quality = extractQualityTag(titleCandidate) || extractQualityTag(plainContext);
@@ -2346,19 +2447,22 @@ async function startServer() {
         .replace(/\s{2,}/g, ' ')
         .trim() || titleCandidate;
 
+      // CRITICAL: Validate RAW decoded href & poster URL BEFORE wrapping in /api/catalog/poster?url=
+      if (isGarbageCatalogItem(cleanTitle, absUrl, rawPosterUrl)) continue;
+
       const isPlayable = /\.(mp4|mkv|webm|m3u8)(\?|$)/i.test(absUrl);
       const { firstSeenAt, isNew } = stampFirstSeen(absUrl, now);
       seen.add(absUrl);
       out.push({
         id: `live-${site.id}-${crypto.createHash('md5').update(absUrl).digest('hex').slice(0, 8)}`,
         title: cleanTitle,
-        subtitle: isPlayable ? 'Direct stream or download ready' : `Newly pulled from ${site.name}`,
+        subtitle: isPlayable ? 'Direct stream or download ready' : `Newly pulled from ${srvName}`,
         category: guessMediaCategory(`${cleanTitle} ${absUrl} ${plainContext.slice(0, 120)}`),
         siteId: site.id,
-        serverName: site.name,
+        serverName: srvName,
         url: absUrl,
         downloadUrl: isPlayable ? absUrl : undefined,
-        posterUrl,
+        posterUrl: toProxiedPosterUrl(rawPosterUrl),
         year,
         views,
         quality,
@@ -2374,6 +2478,7 @@ async function startServer() {
   };
 
   const parseDiscoveryFtpCards = (html: string, baseUrl: string, site: BdixSite): LiveCatalogRecord[] => {
+    if (isDirectoryIndexHtml(html)) return [];
     const out: LiveCatalogRecord[] = [];
     const seen = new Set<string>();
     const now = Date.now();
@@ -2397,7 +2502,7 @@ async function startServer() {
         rawHref === '/' ||
         rawHref === '../' ||
         /^(javascript:|mailto:)/i.test(rawHref) ||
-        /\/(login|register|logout|search|faq|dmca|contact|about)(\/|$|\?)/i.test(rawHref)
+        /\/(login|register|logout|search|faq|dmca|contact|about|category|genre|year)(\/|$|\?)/i.test(rawHref)
       ) {
         continue;
       }
@@ -2426,7 +2531,6 @@ async function startServer() {
         continue;
       }
       if (!isSafeHttpUrl(absPoster)) continue;
-      if (/\/(logo|favicon|icon|avatar|banner-ad|ads-image)\b/i.test(absPoster)) continue;
 
       const altM = inner.match(/alt=["']([^"']{2,100})["']/i);
       const headingM = inner.match(/<(?:h[1-6]|div|p|span)[^>]*class=["'][^"']*(?:title|name|caption)[^"']*["'][^>]*>([\s\S]*?)<\/(?:h[1-6]|div|p|span)>/i);
@@ -2441,8 +2545,8 @@ async function startServer() {
         .replace(/\b(19|20)\d{2}\b/g, '')
         .replace(/\s{2,}/g, ' ')
         .trim();
-      if (!rawTitle || rawTitle.length < 2 || rawTitle.length > 90) continue;
-      if (/^(home|movies|series|anime|games|software|login|next|prev|view all|dflix|discovery)$/i.test(rawTitle)) continue;
+
+      if (isGarbageCatalogItem(rawTitle, absUrl, absPoster)) continue;
 
       // Capture stacked quality badges (e.g. "1080P WEB-DL DUAL|4K WEB-DL")
       const qualTokens = Array.from(
@@ -2490,29 +2594,48 @@ async function startServer() {
 
   async function refreshLiveCatalog(force = false): Promise<LiveCatalogRecord[]> {
     const now = Date.now();
-    // Reuse recent cache for 2 minutes unless forced
-    if (!force && lastLiveCatalog.length > 0 && now - lastCatalogSyncAt < 2 * 60 * 1000) {
+    // Reuse recent healthy cache for 2 minutes unless forced
+    if (!force && lastLiveCatalog.length >= 10 && now - lastCatalogSyncAt < 2 * 60 * 1000) {
       return lastLiveCatalog;
     }
 
     const pulled: LiveCatalogRecord[] = [];
     const allowBdixScrape = process.env.ALLOW_BDIX_SCRAPE === 'true';
+    // Only scrape movie/poster portals (never pure raw FTP directory indexes like media.ftpbd.net or index2.circleftp.net)
     const targetSites = db.sites
       .filter(
         (s) =>
           s.isActive &&
-          (s.isPrimary || s.category === 'Movies & Series' || s.category === 'FTP Storage')
+          s.category !== 'FTP Storage' &&
+          s.category !== 'IPTV Playlist' &&
+          (s.isPrimary || s.category === 'Movies & Series')
       )
-      .slice(0, 14);
+      .sort((a, b) => {
+        const rank = (s: BdixSite) => {
+          if (s.id === 'site-showtime' || /showtimebd\.com/i.test(s.url)) return 0;
+          if (s.id === 'site-discovery' || /discoveryftp\.net/i.test(s.url)) return 1;
+          if (s.id === 'site-circleftp' || /circleftp\.net/i.test(s.url)) return 2;
+          if (s.id === 'site-dhakaflix-1' || /172\.16\.50\./.test(s.url)) return 3;
+          if (s.id === 'site-moviehaat') return 4;
+          return 10;
+        };
+        return rank(a) - rank(b);
+      })
+      .slice(0, 12);
 
     await Promise.all(
       targetSites.map(async (site) => {
+        const isShowtime = site.id === 'site-showtime' || /showtimebd\.com/i.test(site.url);
         const extraUrls =
           /discoveryftp\.net/i.test(site.url) || site.id === 'site-discovery'
             ? ['https://movies.discoveryftp.net/m', 'http://movies.discoveryftp.net/m', 'https://dflix.discoveryftp.net']
             : [];
         const urlsToTry = Array.from(
-          new Set([...extraUrls, site.url, ...(site.backupUrls || [])].filter((u) => isSafeHttpUrl(u)))
+          new Set(
+            [...extraUrls, site.url, ...(site.backupUrls || [])].filter(
+              (u) => isSafeHttpUrl(u) && !isIndexOnlyScrapeHost(u)
+            )
+          )
         ).slice(0, 4);
 
         for (const targetUrl of urlsToTry) {
@@ -2525,7 +2648,7 @@ async function startServer() {
           if (!allowBdixScrape && isPrivateOrLocalHostname(parsed.hostname)) continue;
 
           const controller = new AbortController();
-          const timer = setTimeout(() => controller.abort(), 5000);
+          const timer = setTimeout(() => controller.abort(), isShowtime ? 8000 : 5000);
           try {
             if (parsed.hostname.includes('blogspot.com')) {
               const feedResp = await fetch(
@@ -2649,6 +2772,7 @@ async function startServer() {
             });
             if (!resp.ok) continue;
             const html = (await resp.text()).slice(0, 450_000);
+            if (isDirectoryIndexHtml(html)) continue;
             const parsedCards = parsed.hostname.includes('discoveryftp.net')
               ? parseDiscoveryFtpCards(html, resp.url || parsed.toString(), site)
               : parsePosterHtmlCards(html, resp.url || parsed.toString(), site);
@@ -2665,23 +2789,24 @@ async function startServer() {
       })
     );
 
-    // Deduplicate and ALWAYS sort newest first so Trending shows newly added content automatically
+    // Deduplicate, run final garbage defense-in-depth filter, and sort newest first
     const dedup = new Map<string, LiveCatalogRecord>();
     for (const item of pulled) {
+      if (isGarbageCatalogItem(item.title, item.url, item.posterUrl)) continue;
       if (!dedup.has(item.url)) dedup.set(item.url, item);
     }
     const sorted = Array.from(dedup.values())
       .sort((a, b) => b.firstSeenAt - a.firstSeenAt)
       .slice(0, 180);
 
-    if (sorted.length > 0) {
+    // Preserve a healthy existing cache if a transient scrape returned fewer items
+    if (sorted.length > 0 && (sorted.length >= 10 || lastLiveCatalog.length < 10)) {
       lastLiveCatalog = sorted;
-      lastCatalogSyncAt = now;
+      lastCatalogSyncAt = sorted.length >= 10 ? now : 0;
       saveCatalogCache();
-      // Pre-warm posters in the background (max 4 concurrent) so browsing is instant
       void prewarmPosterCache(sorted);
     }
-    return sorted.length > 0 ? sorted : lastLiveCatalog;
+    return lastLiveCatalog;
   }
 
   let posterPrewarmRunning = false;
@@ -2760,20 +2885,31 @@ async function startServer() {
     void refreshLiveCatalog(true);
   }, 15 * 60 * 1000);
 
-  // Live catalog endpoint: waits briefly on cold start (empty cache) so first paint gets real posters immediately.
+  // Live catalog endpoint: filters legacy garbage, waits briefly on cold start, and keeps retrying partial caches (<10 items).
   app.get('/api/catalog/live-items', async (req, res) => {
     const force = req.query.force === '1';
-    if (lastLiveCatalog.length === 0) {
-      const refreshPromise = refreshLiveCatalog(force);
-      const timeoutPromise = new Promise<void>((resolve) => setTimeout(resolve, 4500));
+    const currentClean = lastLiveCatalog.filter(
+      (item) => !isGarbageCatalogItem(item.title, item.url, item.posterUrl)
+    );
+    if (currentClean.length !== lastLiveCatalog.length) {
+      lastLiveCatalog = currentClean;
+    }
+
+    if (currentClean.length < 10) {
+      const refreshPromise = refreshLiveCatalog(force || currentClean.length === 0);
+      const timeoutPromise = new Promise<void>((resolve) => setTimeout(resolve, 6500));
       await Promise.race([refreshPromise, timeoutPromise]);
     } else if (force || Date.now() - lastCatalogSyncAt > 15 * 60 * 1000) {
       void refreshLiveCatalog(force);
     }
+
+    const cleanOut = lastLiveCatalog.filter(
+      (item) => !isGarbageCatalogItem(item.title, item.url, item.posterUrl)
+    );
     res.setHeader('Cache-Control', 'no-store');
     res.json({
-      items: lastLiveCatalog,
-      syncing: lastLiveCatalog.length === 0 || posterPrewarmRunning,
+      items: cleanOut,
+      syncing: cleanOut.length < 10 || posterPrewarmRunning,
       checkedAt: lastCatalogSyncAt ? new Date(lastCatalogSyncAt).toISOString() : new Date().toISOString(),
     });
   });

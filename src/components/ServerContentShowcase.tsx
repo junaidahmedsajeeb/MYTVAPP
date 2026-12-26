@@ -31,6 +31,9 @@ interface ServerContentShowcaseProps {
   onOpenPortalModal: (site: BdixSite, initialUrl?: string) => void;
   onPlayDirect?: (item: MediaCatalogItem) => void;
   dashboardMode?: boolean;
+  externalServerFilter?: string;
+  onExternalServerFilterChange?: (server: string) => void;
+  onCatalogCountsChange?: (counts: Record<string, number>) => void;
 }
 
 const SHELF_ORDER: { key: string; chip: string; title: string; category: MediaCatalogCategory | 'Trending' }[] = [
@@ -74,22 +77,68 @@ function getPosterCandidates(rawSrc?: string): string[] {
   return [rawSrc];
 }
 
+function decodePosterSrc(raw?: string): string {
+  const src = (raw || '').trim();
+  if (!src) return '';
+  if (src.startsWith('/api/catalog/poster?url=')) {
+    try {
+      const qs = src.slice(src.indexOf('?') + 1);
+      return decodeURIComponent(new URLSearchParams(qs).get('url') || src);
+    } catch {
+      return src;
+    }
+  }
+  try {
+    return decodeURIComponent(src);
+  } catch {
+    return src;
+  }
+}
+
 function isAdOrBannerItem(item: MediaCatalogItem): boolean {
   const title = (item.title || '').trim();
-  const poster = (item.posterUrl || '').trim();
+  const poster = decodePosterSrc(item.posterUrl);
+  const href = (item.url || '').trim();
+  const hrefPath = href.split(/[?#]/)[0].toLowerCase();
+  const posterPath = poster.split(/[?#]/)[0].toLowerCase();
+
+  if (!title || title.length < 2 || title.includes('⚠️') || /[\u26a0\u274c\u2705]/.test(title)) {
+    return true;
+  }
   if (
-    /^(logo|main|new|live|old|ftp|tv|advertisement|file--server|parent directory)$/i.test(title) ||
-    /index\.nginx|debian\.html|\.html?$/i.test(title) ||
+    /^(logo|main|new|live|old|ftp|tv|file|ip\.php|online-tv|cam-?rip|attention|advertisement|file--server|parent directory|movies|series|anime|games|bangla|hindi|english|dual|korean|tamil|telugu|dflix|discovery)$/i.test(
+      title
+    ) ||
+    /\.(txt|php|html?|jpe?g|png|gif|webp|css|js|json|xml|zip|rar|nfo|srt|ico|svg)$/i.test(title) ||
+    /^[a-f0-9]{16,}(?:[._-]|$)/i.test(title) ||
+    /^img[_-]?\d{6,}/i.test(title) ||
+    /index\.nginx|debian\.html|powered by h5ai|user[-_]?avatar|profile[-_]?png/i.test(title) ||
     /\b(new server fast searching|hd server hd movies only|advertisement|sponsored|discount)\b/i.test(
       title
     )
   ) {
     return true;
   }
+  const isDirectVideo = /\.(mp4|mkv|webm|m3u8|m4v|avi|mov)$/i.test(hrefPath);
   if (
-    /\/image\/(circle|main|logo|new|hd|ads-?image)\b/i.test(poster) ||
-    /\/icons\/[^/]+\.gif/i.test(poster) ||
-    /%2Ficons%2F[^%]+%2Egif|%2Ficons%2F.*\.gif/i.test(poster)
+    !isDirectVideo &&
+    (/\.(php|txt|html?|jpe?g|png|gif|webp|css|js|json|xml|zip|rar|apk|exe|iso|nfo|srt|cgi|svg|ico)$/i.test(
+      hrefPath
+    ) ||
+      /\/(_h5ai|icons)(\/|$)/i.test(hrefPath) ||
+      /ip\.php|nginx|debian|apache/i.test(hrefPath))
+  ) {
+    return true;
+  }
+  if (
+    !poster ||
+    /\.(gif|svg|ico)$/i.test(posterPath) ||
+    /\/(icons|_h5ai|svg|favicons?|avatars?|ads?-?image|placeholders?|badges?)(\/|$)/i.test(poster) ||
+    /\/image\/(circle|main|logo|new|hd|ads?-?image)\b/i.test(poster) ||
+    /(no[-_]?image|no[-_]?poster|folder|blank|back|unknown|cam[-_]?rip|film[-_]?reel|movie[-_]?icon|default[-_]?thumb|avatar|user[-_]?avatar)\.(png|jpe?g|webp|gif|svg|ico)/i.test(
+      poster
+    ) ||
+    /\/(logo|favicon|icon|avatar|cam-?rip)\b/i.test(posterPath)
   ) {
     return true;
   }
@@ -454,6 +503,9 @@ export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
   onOpenPortalModal,
   onPlayDirect,
   dashboardMode = false,
+  externalServerFilter,
+  onExternalServerFilterChange,
+  onCatalogCountsChange,
 }) => {
   const [liveItems, setLiveItems] = useState<MediaCatalogItem[]>([]);
   const [loadedIds, setLoadedIds] = useState<Set<string>>(new Set());
@@ -463,9 +515,17 @@ export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
   const [pollAttempts, setPollAttempts] = useState(0);
   const [viewAllShelf, setViewAllShelf] = useState<{
     title: string;
-    category: MediaCatalogCategory | 'Trending';
+    category: MediaCatalogCategory | 'Trending' | 'ShowtimeNew';
   } | null>(null);
-  const [selectedServer, setSelectedServer] = useState<string>('All');
+  const [internalSelectedServer, setInternalSelectedServer] = useState<string>('All');
+  const selectedServer = externalServerFilter ?? internalSelectedServer;
+  const setSelectedServer = useCallback(
+    (srv: string) => {
+      setInternalSelectedServer(srv);
+      onExternalServerFilterChange?.(srv);
+    },
+    [onExternalServerFilterChange]
+  );
   const [selectedCategoryKey, setSelectedCategoryKey] = useState<string>('all');
   const [movieQuery, setMovieQuery] = useState('');
   const [activeCard, setActiveCard] = useState<MediaCatalogItem | null>(null);
@@ -524,13 +584,13 @@ export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
     return () => window.clearInterval(timer);
   }, [fetchLiveCatalog]);
 
-  // Smart retry polling right after cold start / cache clear so dashboard populates automatically
+  // Smart retry polling right after cold start / partial cache so dashboard populates completely
   useEffect(() => {
-    if (liveItems.length > 0 || initialLoading || pollAttempts >= 6) return;
+    if (liveItems.length >= 10 || initialLoading || pollAttempts >= 6) return;
     const t = window.setTimeout(() => {
       setPollAttempts((n) => n + 1);
       void fetchLiveCatalog(false);
-    }, 3000);
+    }, 3200);
     return () => window.clearTimeout(t);
   }, [liveItems.length, initialLoading, pollAttempts, fetchLiveCatalog]);
 
@@ -555,11 +615,22 @@ export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
     return valid;
   }, [liveItems, loadedIds, brokenIds]);
 
+  useEffect(() => {
+    if (!onCatalogCountsChange) return;
+    const counts: Record<string, number> = {};
+    for (const item of realItems) {
+      counts[item.serverName] = (counts[item.serverName] || 0) + 1;
+    }
+    onCatalogCountsChange(counts);
+  }, [realItems, onCatalogCountsChange]);
+
   const heroItems = useMemo(() => {
     if (!dashboardMode) return [];
-    const fresh = realItems.filter((i) => i.isNew);
-    return (fresh.length > 0 ? fresh : realItems).slice(0, 6);
-  }, [dashboardMode, realItems]);
+    const verified = realItems.filter((i) => loadedIds.has(i.id));
+    const pool = verified.length >= 3 ? verified : realItems;
+    const fresh = pool.filter((i) => i.isNew);
+    return (fresh.length > 0 ? fresh : pool).slice(0, 6);
+  }, [dashboardMode, realItems, loadedIds]);
 
   useEffect(() => {
     if (heroItems.length <= 1) return;
@@ -598,9 +669,29 @@ export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
       key: string;
       chip: string;
       title: string;
-      category: MediaCatalogCategory | 'Trending';
+      category: MediaCatalogCategory | 'Trending' | 'ShowtimeNew';
       items: MediaCatalogItem[];
     }[] = [];
+
+    // Dedicated featured slide box for New Releases from Showtime BD when present
+    const showtimeNewItems = serverFiltered
+      .filter((i) => /showtime/i.test(i.serverName))
+      .sort((a, b) => {
+        const newDiff = Number(Boolean(b.isNew)) - Number(Boolean(a.isNew));
+        if (newDiff !== 0) return newDiff;
+        return (b.firstSeenAt || 0) - (a.firstSeenAt || 0);
+      })
+      .slice(0, 20);
+
+    if (showtimeNewItems.length >= 3 && (selectedServer === 'All' || /showtime/i.test(selectedServer))) {
+      rows.push({
+        key: 'showtime-new',
+        chip: 'Showtime New',
+        title: 'New Releases · Showtime BD',
+        category: 'ShowtimeNew',
+        items: showtimeNewItems,
+      });
+    }
 
     for (const shelf of SHELF_ORDER) {
       let items: MediaCatalogItem[] = [];
@@ -625,7 +716,7 @@ export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
       }
     }
     return rows;
-  }, [serverFiltered, loadedIds]);
+  }, [serverFiltered, loadedIds, selectedServer]);
 
   const visibleShelves = useMemo(() => {
     if (selectedCategoryKey === 'all') return activeShelves;
@@ -1106,8 +1197,8 @@ export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
               key={shelf.key}
               title={shelf.title}
               items={shelf.items}
-              variant={shelfIdx === 0 ? 'carousel' : 'grid'}
-              isTrending={shelf.category === 'Trending'}
+              variant={dashboardMode || shelfIdx === 0 ? 'carousel' : 'grid'}
+              isTrending={shelf.category === 'Trending' || shelf.category === 'ShowtimeNew'}
               isFirstShelf={shelfIdx === 0}
               downloadingId={downloadingId}
               onSelectCard={setActiveCard}

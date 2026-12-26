@@ -1,5 +1,5 @@
-import { ExternalLink, Globe, Play, RefreshCw, Search, Server } from 'lucide-react';
-import React, { useEffect, useMemo, useState } from 'react';
+import { ChevronLeft, ChevronRight, ExternalLink, Film, Globe, Play, RefreshCw, Search, Server } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { BdixSite, MediaCatalogItem, ReachabilityResult, SiteCategory } from '../types.ts';
 import { getHostnameLabel, isSafeHttpUrl } from '../utils/networkProbe.ts';
 import { ServerContentShowcase } from './ServerContentShowcase.tsx';
@@ -101,6 +101,74 @@ const SiteLogoTile: React.FC<{
   );
 };
 
+function getFeaturedPortalRank(site: BdixSite): number {
+  const name = site.name.toLowerCase();
+  const url = site.url.toLowerCase();
+  if (site.id === 'site-discovery' || url.includes('discoveryftp.net') || name.includes('discovery')) return 0;
+  if (site.id === 'site-circleftp' || url.includes('circleftp.net') || name.includes('circle')) return 1;
+  if (site.id === 'site-showtime' || url.includes('showtimebd.com') || name.includes('showtime')) return 2;
+  if (site.id === 'site-dhakaflix-1' || url.includes('172.16.50.') || name.includes('dhakaflix')) return 3;
+  if (site.id === 'site-moviehaat' || name.includes('moviehaat')) return 4;
+  if (site.id === 'site-stctvbd' || name.includes('stc tv')) return 5;
+  if (site.id === 'site-stcfunbd' || name.includes('stc fun')) return 6;
+  if (site.id === 'site-khulnaflix' || name.includes('khulnaflix')) return 7;
+  return site.isPrimary ? 8 : 20;
+}
+
+function getFeaturedCardTheme(site: BdixSite): {
+  surface: string;
+  accentText: string;
+  tag: string;
+} {
+  const id = site.id;
+  const name = site.name.toLowerCase();
+  if (id === 'site-discovery' || name.includes('discovery')) {
+    return {
+      surface: 'from-violet-600/28 via-[#18162C]/95 to-[#121420] border-violet-400/35 hover:border-violet-300/65',
+      accentText: 'text-violet-300',
+      tag: 'Discovery FTP · DFlix',
+    };
+  }
+  if (id === 'site-circleftp' || name.includes('circle')) {
+    return {
+      surface: 'from-orange-500/26 via-[#231919]/95 to-[#121420] border-orange-400/35 hover:border-orange-300/65',
+      accentText: 'text-orange-300',
+      tag: 'Circle FTP Hub',
+    };
+  }
+  if (id === 'site-showtime' || name.includes('showtime')) {
+    return {
+      surface: 'from-rose-600/26 via-[#24161F]/95 to-[#121420] border-rose-400/35 hover:border-rose-300/65',
+      accentText: 'text-rose-300',
+      tag: 'New Releases · HD',
+    };
+  }
+  if (id === 'site-dhakaflix-1' || name.includes('dhakaflix')) {
+    return {
+      surface: 'from-sky-500/25 via-[#131E2B]/95 to-[#121420] border-sky-400/35 hover:border-sky-300/65',
+      accentText: 'text-sky-300',
+      tag: 'DhakaFlix Archive',
+    };
+  }
+  return {
+    surface: 'from-white/[0.11] via-[#171A26]/95 to-[#11151E] border-white/15 hover:border-[#F97316]/50',
+    accentText: 'text-[#FDBA74]',
+    tag: site.category,
+  };
+}
+
+function getCatalogFilterKeyForSite(site: BdixSite, counts: Record<string, number>): string | null {
+  const candidates = [site.name];
+  if (site.id === 'site-showtime' || /showtimebd/i.test(site.url)) candidates.unshift('Showtime BD');
+  if (site.id === 'site-discovery' || /discoveryftp/i.test(site.url)) candidates.unshift('Discovery FTP');
+  if (site.id === 'site-circleftp' || /circleftp/i.test(site.url)) candidates.unshift('Circle FTP');
+  if (site.id === 'site-dhakaflix-1' || /172\.16\.50\./.test(site.url)) candidates.unshift('DhakaFlix');
+  for (const key of candidates) {
+    if (counts[key] && counts[key] > 0) return key;
+  }
+  return null;
+}
+
 export const FtpHubView: React.FC<FtpHubViewProps> = ({
   sites,
   reachability,
@@ -115,6 +183,10 @@ export const FtpHubView: React.FC<FtpHubViewProps> = ({
   const [query, setQuery] = useState('');
   const [showOffline, setShowOffline] = useState(false);
   const [iconIds, setIconIds] = useState<Set<string>>(new Set());
+  const [serverFilter, setServerFilter] = useState<string>('All');
+  const [catalogCounts, setCatalogCounts] = useState<Record<string, number>>({});
+  const featuredTrackRef = useRef<HTMLDivElement>(null);
+  const showcaseRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     let active = true;
@@ -151,10 +223,38 @@ export const FtpHubView: React.FC<FtpHubViewProps> = ({
 
   const shouldHideOfflineSites = !showOffline && reachableCount > 0;
 
+  const featuredPortals = useMemo(() => {
+    return sites
+      .filter((s) => s.isActive && s.category !== 'IPTV Playlist')
+      .sort((a, b) => {
+        const rankDiff = getFeaturedPortalRank(a) - getFeaturedPortalRank(b);
+        if (rankDiff !== 0) return rankDiff;
+        const aOnline = reachability[a.url]?.status === 'working' ? 1 : 0;
+        const bOnline = reachability[b.url]?.status === 'working' ? 1 : 0;
+        return bOnline - aOnline;
+      })
+      .slice(0, 10);
+  }, [sites, reachability]);
+
+  const scrollFeatured = (dir: -1 | 1) => {
+    const el = featuredTrackRef.current;
+    if (!el) return;
+    el.scrollBy({ left: dir * Math.max(el.clientWidth * 0.78, 280), behavior: 'smooth' });
+  };
+
+  const handleFilterToServer = (serverKey: string) => {
+    setServerFilter((prev) => (prev === serverKey ? 'All' : serverKey));
+    window.setTimeout(() => {
+      showcaseRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 60);
+  };
+
   const filteredSites = useMemo(() => {
     const q = query.trim().toLowerCase();
     return sites.filter((s) => {
       if (!s.isActive) return false;
+      // Keep IPTV .m3u playlist feeds hidden from the default All FTP view unless explicitly filtered or searched
+      if (category === 'All' && s.category === 'IPTV Playlist' && !q) return false;
       const st = reachability[s.url]?.status;
       if (category === 'Reachable') {
         if (st !== 'working' && st !== 'slow') return false;
@@ -209,14 +309,154 @@ export const FtpHubView: React.FC<FtpHubViewProps> = ({
         </div>
       </div>
 
-      {/* Primary Animated Direct FTP Content Dashboard (Hero + Categories + Play & Download) */}
-      <ServerContentShowcase
-        sites={sites}
-        reachability={reachability}
-        onOpenPortalModal={onOpenInside}
-        onPlayDirect={onPlayDirect}
-        dashboardMode
-      />
+      {/* Featured FTP Portals Slide Box Strip (Discovery, Circle, Showtime BD, DhakaFlix FIRST) */}
+      {featuredPortals.length > 0 && (
+        <section className="space-y-3">
+          <div className="flex items-center justify-between gap-3">
+            <h2 className="font-display text-sm sm:text-base font-semibold text-white">
+              Featured FTP Portals
+            </h2>
+            <div className="hidden sm:flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => scrollFeatured(-1)}
+                aria-label="Scroll featured portals left"
+                className="w-8 h-8 rounded-full bg-white/[0.08] hover:bg-white/[0.16] border border-white/10 text-white flex items-center justify-center transition-colors"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => scrollFeatured(1)}
+                aria-label="Scroll featured portals right"
+                className="w-8 h-8 rounded-full bg-white/[0.08] hover:bg-white/[0.16] border border-white/10 text-white flex items-center justify-center transition-colors"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          <div
+            ref={featuredTrackRef}
+            className="flex items-stretch gap-3 overflow-x-auto no-scrollbar touch-scroll snap-x snap-mandatory pb-1"
+          >
+            {featuredPortals.map((site) => {
+              const st = siteStatusMeta(reachability[site.url]);
+              const theme = getFeaturedCardTheme(site);
+              const safeUrl = isSafeHttpUrl(site.url) ? site.url : '';
+              const mirrorCount = site.backupUrls?.length || 0;
+              const catalogKey = getCatalogFilterKeyForSite(site, catalogCounts);
+              const movieCount = catalogKey ? catalogCounts[catalogKey] : 0;
+              const isSelected = catalogKey !== null && serverFilter === catalogKey;
+
+              return (
+                <div
+                  key={site.id}
+                  className={`snap-start shrink-0 w-[76vw] sm:w-[270px] lg:w-[260px] rounded-2xl bg-gradient-to-br border p-4 flex flex-col justify-between gap-3 transition-all shadow-[0_14px_34px_-18px_rgba(0,0,0,0.85)] ${theme.surface} ${
+                    isSelected ? 'ring-2 ring-[#F97316]/70' : ''
+                  }`}
+                >
+                  <div className="space-y-2.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <SiteLogoTile
+                        site={site}
+                        hasCachedIcon={iconIds.has(site.id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 80))}
+                        sizeClass="w-11 h-11"
+                      />
+                      <span
+                        className={`inline-flex items-center gap-1.5 text-[11px] font-medium shrink-0 tabular-nums px-2 py-0.5 rounded-full bg-black/35 border border-white/10 ${st.className}`}
+                      >
+                        <span className={`w-1.5 h-1.5 rounded-full ${st.dotClass}`} />
+                        {st.text}
+                      </span>
+                    </div>
+
+                    <div className="space-y-0.5">
+                      <h3 className="font-display text-sm sm:text-[15px] font-semibold text-white truncate">
+                        {site.name}
+                      </h3>
+                      <p className={`text-[11px] font-medium truncate ${theme.accentText}`}>
+                        {theme.tag}
+                      </p>
+                    </div>
+
+                    <div className="flex items-center gap-2 text-[11px] text-slate-300/85 tabular-nums">
+                      <span className="truncate font-mono">{getHostnameLabel(site.url)}</span>
+                      {mirrorCount > 0 && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="shrink-0">+{mirrorCount}</span>
+                        </>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="pt-2.5 border-t border-white/10 flex items-center justify-between gap-2">
+                    {!site.supportsEmbed && safeUrl ? (
+                      <a
+                        href={safeUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 text-xs font-semibold text-white hover:text-[#FDBA74] transition-colors"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5 text-[#F97316]" />
+                        Open Direct
+                      </a>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => onOpenInside(site)}
+                        className="inline-flex items-center gap-1.5 text-xs font-semibold text-white hover:text-[#FDBA74] transition-colors"
+                      >
+                        <Play className="w-3.5 h-3.5 text-[#F97316] fill-current" />
+                        Browse
+                      </button>
+                    )}
+
+                    {catalogKey && movieCount > 0 ? (
+                      <button
+                        type="button"
+                        onClick={() => handleFilterToServer(catalogKey)}
+                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors tabular-nums ${
+                          isSelected
+                            ? 'bg-[#F97316] text-white'
+                            : 'bg-white/10 hover:bg-white/20 text-slate-100'
+                        }`}
+                      >
+                        <Film className="w-3 h-3" />
+                        {movieCount}
+                      </button>
+                    ) : safeUrl ? (
+                      <a
+                        href={safeUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-[11px] font-medium text-slate-300 hover:text-white transition-colors"
+                      >
+                        Browser
+                      </a>
+                    ) : null}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {/* Primary Animated Direct FTP Content Dashboard (Hero + Showtime New Releases + Category Slide Boxes) */}
+      <div ref={showcaseRef} className="scroll-mt-20">
+        <ServerContentShowcase
+          sites={sites}
+          reachability={reachability}
+          onOpenPortalModal={onOpenInside}
+          onPlayDirect={onPlayDirect}
+          dashboardMode
+          externalServerFilter={serverFilter}
+          onExternalServerFilterChange={setServerFilter}
+          onCatalogCountsChange={setCatalogCounts}
+        />
+      </div>
 
       {/* Connected FTP Portals Directory (for direct browsing / external browser fallback) */}
       <section className="space-y-5 pt-4 border-t border-white/8">
