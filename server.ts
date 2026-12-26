@@ -1,4 +1,4 @@
-import { execFile } from 'child_process';
+import { execFile, spawn } from 'child_process';
 import crypto from 'crypto';
 import dotenv from 'dotenv';
 import express from 'express';
@@ -3662,10 +3662,160 @@ async function startServer() {
     return 'application/octet-stream';
   };
 
-  // Real HTTP 206 Range Streaming & Download Proxy so ANY registered FTP/movie file plays inside FanTa's own player
+  const MAX_TRANSCODE_JOBS = 3;
+  let activeTranscodeJobs = 0;
+
+  // Follow up to 3 HTTP redirects manually while enforcing the SSRF host allowlist on every hop
+  const resolveSafeMediaRedirect = async (initialUrl: string, maxHops = 3): Promise<string | null> => {
+    let current = initialUrl;
+    for (let i = 0; i <= maxHops; i++) {
+      let parsedCur: URL;
+      try {
+        parsedCur = new URL(current);
+      } catch {
+        return null;
+      }
+      if (!isSafeHttpUrl(current) || !isAllowedMediaStreamHost(parsedCur.hostname)) {
+        return null;
+      }
+      if (i === maxHops) return current;
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 5000);
+      try {
+        const resp = await fetch(current, {
+          method: 'HEAD',
+          redirect: 'manual',
+          signal: ctrl.signal,
+          headers: {
+            'User-Agent':
+              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+            Referer: `${parsedCur.origin}/`,
+          },
+        });
+        const loc = resp.headers.get('location');
+        try {
+          await resp.body?.cancel();
+        } catch {
+          // ignore
+        }
+        if (loc && resp.status >= 300 && resp.status < 400) {
+          const next = new URL(loc, current).toString();
+          if (!isSafeHttpUrl(next)) return null;
+          current = next;
+          continue;
+        }
+        return current;
+      } catch {
+        // Upstream may reject HEAD or be momentarily slow; return validated current URL
+        return current;
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    return null;
+  };
+
+  interface MediaProbeInfo {
+    durationSec: number;
+    videoCodec: string;
+    pixFmt: string;
+    audioCodec: string;
+    audioChannels: number;
+  }
+
+  const probeMediaStreams = (safeUrl: string): Promise<MediaProbeInfo | null> =>
+    new Promise((resolve) => {
+      execFile(
+        'ffprobe',
+        [
+          '-v',
+          'error',
+          '-rw_timeout',
+          '5000000',
+          '-show_entries',
+          'format=duration:stream=codec_type,codec_name,pix_fmt,channels',
+          '-of',
+          'json',
+          safeUrl,
+        ],
+        { timeout: 5500, maxBuffer: 512 * 1024 },
+        (err, stdout) => {
+          if (err || !stdout) {
+            resolve(null);
+            return;
+          }
+          try {
+            const parsed = JSON.parse(stdout) as {
+              format?: { duration?: string };
+              streams?: {
+                codec_type?: string;
+                codec_name?: string;
+                pix_fmt?: string;
+                channels?: number;
+              }[];
+            };
+            const v = parsed.streams?.find((s) => s.codec_type === 'video');
+            const a = parsed.streams?.find((s) => s.codec_type === 'audio');
+            const dur = Number(parsed.format?.duration || 0);
+            resolve({
+              durationSec: Number.isFinite(dur) && dur > 0 ? dur : 0,
+              videoCodec: (v?.codec_name || '').toLowerCase(),
+              pixFmt: (v?.pix_fmt || '').toLowerCase(),
+              audioCodec: (a?.codec_name || '').toLowerCase(),
+              audioChannels: Number(a?.channels || 0),
+            });
+          } catch {
+            resolve(null);
+          }
+        }
+      );
+    });
+
+  // Lightweight ffprobe endpoint for duration & transcode capability
+  app.get('/api/catalog/stream-info', async (req, res) => {
+    const rawTarget = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+    if (!rawTarget || !isSafeHttpUrl(rawTarget)) {
+      res.status(400).json({ ok: false, error: 'Valid http(s) media URL required.' });
+      return;
+    }
+    let parsed: URL;
+    try {
+      parsed = new URL(rawTarget);
+    } catch {
+      res.status(400).json({ ok: false, error: 'Invalid media URL.' });
+      return;
+    }
+    if (!isAllowedMediaStreamHost(parsed.hostname)) {
+      res.status(403).json({ ok: false, error: 'Media host is not allowed.' });
+      return;
+    }
+    const hasFfmpeg = await checkFfmpegAvailable();
+    if (!hasFfmpeg) {
+      res.json({ ok: true, ffmpeg: false, durationSec: 0 });
+      return;
+    }
+    const safeUrl = await resolveSafeMediaRedirect(parsed.toString());
+    if (!safeUrl) {
+      res.status(403).json({ ok: false, error: 'Redirect target not allowed.' });
+      return;
+    }
+    const probe = await probeMediaStreams(safeUrl);
+    res.json({
+      ok: true,
+      ffmpeg: true,
+      durationSec: probe?.durationSec || 0,
+      videoCodec: probe?.videoCodec || '',
+      audioCodec: probe?.audioCodec || '',
+      canCopyVideo: probe?.videoCodec === 'h264' && probe?.pixFmt === 'yuv420p',
+    });
+  });
+
+  // Real HTTP 206 Range Streaming, Download Proxy & Live FFmpeg MP4 Remux/Transcode
+  // so ANY registered FTP/movie file (including MKV, HEVC, AC3/EAC3/DTS, AVI) plays inside FanTa's player
   app.get('/api/catalog/stream', async (req, res) => {
     const rawTarget = typeof req.query.url === 'string' ? req.query.url.trim() : '';
     const forceDownload = req.query.download === '1';
+    const wantTranscode = req.query.transcode === '1' && !forceDownload;
     if (!rawTarget || !isSafeHttpUrl(rawTarget)) {
       res.status(400).json({ ok: false, error: 'Valid http(s) media URL required.' });
       return;
@@ -3682,9 +3832,166 @@ async function startServer() {
       return;
     }
 
+    if (wantTranscode) {
+      const hasFfmpeg = await checkFfmpegAvailable();
+      if (!hasFfmpeg) {
+        res.status(503).json({ ok: false, error: 'Live transcoding requires ffmpeg on the server.' });
+        return;
+      }
+      if (activeTranscodeJobs >= MAX_TRANSCODE_JOBS) {
+        res.status(503).json({ ok: false, error: 'Server transcoding queue is busy. Try again shortly.' });
+        return;
+      }
+      const safeUrl = await resolveSafeMediaRedirect(parsed.toString());
+      if (!safeUrl) {
+        res.status(403).json({ ok: false, error: 'Redirect target not allowed.' });
+        return;
+      }
+
+      const rawStart = typeof req.query.t === 'string' ? Number(req.query.t) : 0;
+      const startSec = Number.isFinite(rawStart) && rawStart > 0 && rawStart <= 86400 ? Math.floor(rawStart) : 0;
+      const probe = await probeMediaStreams(safeUrl);
+      const canCopyVideo = probe?.videoCodec === 'h264' && probe?.pixFmt === 'yuv420p';
+      const canCopyAudio = probe?.audioCodec === 'aac' && probe.audioChannels > 0 && probe.audioChannels <= 2;
+
+      const args: string[] = [
+        '-hide_banner',
+        '-loglevel',
+        'error',
+        '-reconnect',
+        '1',
+        '-reconnect_streamed',
+        '1',
+        '-reconnect_delay_max',
+        '2',
+        '-rw_timeout',
+        '12000000',
+      ];
+      if (startSec > 0) {
+        args.push('-ss', String(startSec));
+      }
+      args.push('-i', safeUrl, '-map', '0:v:0', '-map', '0:a:0?');
+
+      if (canCopyVideo) {
+        args.push('-c:v', 'copy');
+      } else {
+        args.push(
+          '-c:v',
+          'libx264',
+          '-preset',
+          'ultrafast',
+          '-tune',
+          'zerolatency',
+          '-pix_fmt',
+          'yuv420p',
+          '-profile:v',
+          'main',
+          '-level',
+          '4.0',
+          '-crf',
+          '24',
+          '-vf',
+          "scale='min(1280,iw)':-2"
+        );
+      }
+
+      if (canCopyAudio) {
+        args.push('-c:a', 'copy');
+      } else {
+        args.push('-c:a', 'aac', '-b:a', '128k', '-ac', '2');
+      }
+
+      args.push('-movflags', 'frag_keyframe+empty_moov+default_base_moof', '-f', 'mp4', 'pipe:1');
+
+      activeTranscodeJobs += 1;
+      let released = false;
+      let started = false;
+      const releaseJob = () => {
+        if (!released) {
+          released = true;
+          activeTranscodeJobs = Math.max(0, activeTranscodeJobs - 1);
+        }
+      };
+
+      const proc = spawn('ffmpeg', args, { stdio: ['ignore', 'pipe', 'pipe'] });
+      const startupTimer = setTimeout(() => {
+        if (!started) {
+          try {
+            proc.kill('SIGKILL');
+          } catch {
+            // ignore
+          }
+          releaseJob();
+          if (!res.headersSent) {
+            res.status(504).json({ ok: false, error: 'Stream transcode timed out.' });
+          }
+        }
+      }, 15000);
+
+      const killProc = () => {
+        clearTimeout(startupTimer);
+        if (!res.writableEnded) {
+          try {
+            proc.kill('SIGKILL');
+          } catch {
+            // ignore
+          }
+        }
+        releaseJob();
+      };
+      res.on('close', killProc);
+      res.on('error', killProc);
+
+      proc.stdout.on('data', (chunk: Buffer) => {
+        if (!started) {
+          started = true;
+          clearTimeout(startupTimer);
+          if (!res.headersSent) {
+            res.status(200);
+            res.setHeader('Content-Type', 'video/mp4');
+            res.setHeader('Cache-Control', 'no-store');
+            res.setHeader('Accept-Ranges', 'none');
+            res.setHeader('X-FanTa-Transcode', canCopyVideo ? 'remux' : 'h264');
+          }
+        }
+        if (!res.writableEnded) {
+          res.write(chunk);
+        }
+      });
+
+      proc.stderr.on('data', () => {
+        // Consume stderr so pipe buffer never blocks ffmpeg
+      });
+
+      proc.on('error', () => {
+        clearTimeout(startupTimer);
+        releaseJob();
+        if (!res.headersSent) {
+          res.status(502).json({ ok: false, error: 'Could not start stream transcoder.' });
+        } else if (!res.writableEnded) {
+          res.end();
+        }
+      });
+
+      proc.on('close', () => {
+        clearTimeout(startupTimer);
+        releaseJob();
+        if (!started && !res.headersSent) {
+          res.status(502).json({ ok: false, error: 'Unable to transcode this media source.' });
+        } else if (!res.writableEnded) {
+          res.end();
+        }
+      });
+      return;
+    }
+
     const controller = new AbortController();
-    const onClose = () => controller.abort();
-    req.on('close', onClose);
+    const onClose = () => {
+      if (!res.writableEnded) {
+        controller.abort();
+      }
+    };
+    res.on('close', onClose);
     const connectTimer = setTimeout(() => controller.abort(), 12000);
 
     try {
@@ -3768,7 +4075,7 @@ async function startServer() {
         res.status(502).json({ ok: false, error: 'Stream unreachable from server.' });
       }
     } finally {
-      req.off('close', onClose);
+      res.off('close', onClose);
     }
   });
 

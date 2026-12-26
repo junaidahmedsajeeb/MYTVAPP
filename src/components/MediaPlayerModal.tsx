@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import type { BdixSite, MediaCatalogItem } from '../types.ts';
 import { getHostnameLabel, isSafeHttpUrl } from '../utils/networkProbe.ts';
 
@@ -61,8 +62,19 @@ function isDirectVideoFile(rawUrl: string): boolean {
   return /\.(mp4|m4v|webm|mkv|m3u8|avi|mov)(\?|$|#)/i.test(rawUrl);
 }
 
+type StreamMode = 'direct' | 'proxy' | 'transcode';
+
 function toStreamProxyUrl(rawUrl: string, download = false): string {
   return `/api/catalog/stream?url=${encodeURIComponent(rawUrl)}${download ? '&download=1' : ''}`;
+}
+
+function toTranscodeUrl(rawUrl: string, startSec = 0): string {
+  const offset = Number.isFinite(startSec) && startSec > 0 ? Math.floor(startSec) : 0;
+  return `/api/catalog/stream?url=${encodeURIComponent(rawUrl)}&transcode=1${offset > 0 ? `&t=${offset}` : ''}`;
+}
+
+function isAviFormat(rawUrl: string): boolean {
+  return /\.avi(\?|$|#)/i.test(rawUrl);
 }
 
 export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
@@ -73,11 +85,14 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
   const videoRef = useRef<HTMLVideoElement>(null);
   const hlsRef = useRef<Hls | null>(null);
   const hideTimerRef = useRef<number | null>(null);
+  const skipByRef = useRef<(delta: number) => void>(() => {});
 
   const [loading, setLoading] = useState(false);
   const [resolved, setResolved] = useState<ResolvedMediaPayload | null>(null);
   const [selectedSourceIdx, setSelectedSourceIdx] = useState(0);
-  const [useProxyFallback, setUseProxyFallback] = useState(false);
+  const [streamMode, setStreamMode] = useState<StreamMode>('direct');
+  const [transcodeOffsetSec, setTranscodeOffsetSec] = useState(0);
+  const [probedDurationSec, setProbedDurationSec] = useState(0);
   const [playbackError, setPlaybackError] = useState<string | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [isBuffering, setIsBuffering] = useState(false);
@@ -92,11 +107,14 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
 
   const sources = useMemo(() => resolved?.sources || [], [resolved]);
   const activeSource = sources[selectedSourceIdx] || sources[0] || null;
+  const effectiveDuration = duration > 0 && Number.isFinite(duration) ? duration : probedDurationSec;
 
   const activePlaybackUrl = useMemo(() => {
     if (!activeSource || !isSafeHttpUrl(activeSource.url)) return '';
-    return useProxyFallback ? toStreamProxyUrl(activeSource.url, false) : activeSource.url;
-  }, [activeSource, useProxyFallback]);
+    if (streamMode === 'transcode') return toTranscodeUrl(activeSource.url, transcodeOffsetSec);
+    if (streamMode === 'proxy') return toStreamProxyUrl(activeSource.url, false);
+    return activeSource.url;
+  }, [activeSource, streamMode, transcodeOffsetSec]);
 
   const directDownloadHref = useMemo(() => {
     const candidate = activeSource?.url || resolved?.downloadUrl || item?.downloadUrl || '';
@@ -125,7 +143,9 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
       setResolved(null);
       setPlaybackError(null);
       setSelectedSourceIdx(0);
-      setUseProxyFallback(false);
+      setStreamMode('direct');
+      setTranscodeOffsetSec(0);
+      setProbedDurationSec(0);
       setIsCssLandscape(false);
       return;
     }
@@ -133,7 +153,9 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
     let cancelled = false;
     setPlaybackError(null);
     setSelectedSourceIdx(0);
-    setUseProxyFallback(false);
+    setStreamMode('direct');
+    setTranscodeOffsetSec(0);
+    setProbedDurationSec(0);
     setCurrentTime(0);
     setDuration(0);
     setIsPlaying(false);
@@ -165,6 +187,7 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
         ],
         downloadUrl: directCandidate,
       });
+      setStreamMode(isAviFormat(directCandidate) ? 'transcode' : 'direct');
       setLoading(false);
       return;
     }
@@ -199,7 +222,28 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
     };
   }, [item]);
 
-  // Attach video source (HLS.js or native HTML5 video — direct first, automatic Range proxy fallback second)
+  // Fetch real media duration when live-transcoding so the seek bar stays accurate
+  useEffect(() => {
+    if (!item || !activeSource || streamMode !== 'transcode' || !isSafeHttpUrl(activeSource.url)) {
+      return;
+    }
+    let cancelled = false;
+    fetch(`/api/catalog/stream-info?url=${encodeURIComponent(activeSource.url)}`, {
+      cache: 'no-store',
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { durationSec?: number } | null) => {
+        if (!cancelled && data?.durationSec && data.durationSec > 0) {
+          setProbedDurationSec(data.durationSec);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [item, activeSource, streamMode]);
+
+  // Attach video source (HLS.js or native HTML5 video — Direct -> Range Proxy -> Live FFmpeg MP4)
   useEffect(() => {
     const video = videoRef.current;
     if (hlsRef.current) {
@@ -212,8 +256,10 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
 
     setPlaybackError(null);
     setIsBuffering(true);
-    setCurrentTime(0);
-    setDuration(0);
+    if (streamMode !== 'transcode') {
+      setCurrentTime(0);
+      setDuration(0);
+    }
 
     const isHls = activeSource.kind === 'hls' || /\.m3u8(\?|$|#)/i.test(activeSource.url);
 
@@ -232,8 +278,8 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
       });
       hls.on(Hls.Events.ERROR, (_e, data) => {
         if (data.fatal) {
-          if (!useProxyFallback) {
-            setUseProxyFallback(true);
+          if (streamMode === 'direct') {
+            setStreamMode('proxy');
             return;
           }
           setIsBuffering(false);
@@ -251,7 +297,7 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
     video.play().catch(() => {
       setIsBuffering(false);
     });
-  }, [item, activeSource, activePlaybackUrl, useProxyFallback]);
+  }, [item, activeSource, activePlaybackUrl, streamMode]);
 
   useEffect(() => {
     if (videoRef.current) {
@@ -304,18 +350,10 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
         wakeControls();
       } else if (e.key === 'ArrowRight' && activeSource) {
         e.preventDefault();
-        const v = videoRef.current;
-        if (v && Number.isFinite(v.duration)) {
-          v.currentTime = Math.min(v.duration, v.currentTime + 10);
-          wakeControls();
-        }
+        skipByRef.current(10);
       } else if (e.key === 'ArrowLeft' && activeSource) {
         e.preventDefault();
-        const v = videoRef.current;
-        if (v) {
-          v.currentTime = Math.max(0, v.currentTime - 10);
-          wakeControls();
-        }
+        skipByRef.current(-10);
       } else if ((e.key === 'm' || e.key === 'M') && activeSource) {
         const v = videoRef.current;
         if (v) {
@@ -350,7 +388,8 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
     if (!v || !activeSource) return;
     if (playbackError) {
       setPlaybackError(null);
-      setUseProxyFallback(false);
+      setTranscodeOffsetSec(0);
+      setStreamMode(isAviFormat(activeSource.url) ? 'transcode' : 'direct');
       v.load();
     }
     if (v.paused || v.ended) {
@@ -361,12 +400,30 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
     wakeControls();
   };
 
-  const skipBy = (delta: number) => {
-    const v = videoRef.current;
-    if (!v || !Number.isFinite(v.duration)) return;
-    v.currentTime = Math.max(0, Math.min(v.duration, v.currentTime + delta));
+  const seekToTime = (nextRaw: number) => {
+    const maxDur = effectiveDuration > 0 ? effectiveDuration : 0;
+    const target = Math.max(0, maxDur > 0 ? Math.min(maxDur, nextRaw) : nextRaw);
+    if (streamMode === 'transcode') {
+      setTranscodeOffsetSec(Math.floor(target));
+      setCurrentTime(target);
+      setIsBuffering(true);
+    } else if (videoRef.current) {
+      videoRef.current.currentTime = target;
+      setCurrentTime(target);
+    }
     wakeControls();
   };
+
+  const skipBy = (delta: number) => {
+    if (effectiveDuration <= 0 && streamMode !== 'transcode') {
+      const v = videoRef.current;
+      if (!v || !Number.isFinite(v.duration)) return;
+      seekToTime(v.currentTime + delta);
+      return;
+    }
+    seekToTime(currentTime + delta);
+  };
+  skipByRef.current = skipBy;
 
   const toggleMute = () => {
     const v = videoRef.current;
@@ -432,9 +489,9 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
 
   const cleanQuality = item.quality ? item.quality.replace(/\|/g, ' · ') : '';
 
-  return (
+  return createPortal(
     <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/92 p-0 sm:p-4"
+      className="fixed inset-0 z-[80] flex items-end sm:items-center justify-center bg-black/92 p-0 sm:p-4"
       onClick={onClose}
     >
       <div
@@ -456,7 +513,7 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
           <div className="flex items-center gap-1.5 shrink-0">
             {directDownloadHref && (
               <a
-                href={useProxyFallback ? proxyDownloadHref : directDownloadHref}
+                href={streamMode === 'direct' ? directDownloadHref : proxyDownloadHref}
                 download
                 className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg bg-[#F97316] hover:bg-[#EA580C] text-xs font-semibold text-white transition-colors whitespace-nowrap"
               >
@@ -525,19 +582,33 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
                 }}
                 onWaiting={() => setIsBuffering(true)}
                 onCanPlay={() => setIsBuffering(false)}
-                onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
-                onDurationChange={(e) => setDuration(e.currentTarget.duration || 0)}
+                onTimeUpdate={(e) => {
+                  const raw = e.currentTarget.currentTime || 0;
+                  setCurrentTime(streamMode === 'transcode' ? transcodeOffsetSec + raw : raw);
+                }}
+                onDurationChange={(e) => {
+                  const d = e.currentTarget.duration;
+                  if (Number.isFinite(d) && d > 0) setDuration(d);
+                }}
                 onError={() => {
-                  // Automatically retry once through FanTa's own HTTP 206 Range streaming proxy
-                  if (!useProxyFallback && activeSource && isSafeHttpUrl(activeSource.url)) {
-                    setUseProxyFallback(true);
-                    setIsBuffering(true);
-                    return;
+                  // 3-step real fallback: Direct -> Range Proxy -> Live FFmpeg MP4 remux/transcode
+                  if (activeSource && isSafeHttpUrl(activeSource.url)) {
+                    if (streamMode === 'direct') {
+                      setStreamMode('proxy');
+                      setIsBuffering(true);
+                      return;
+                    }
+                    if (streamMode === 'proxy' && activeSource.kind !== 'hls') {
+                      setTranscodeOffsetSec(0);
+                      setStreamMode('transcode');
+                      setIsBuffering(true);
+                      return;
+                    }
                   }
                   setIsBuffering(false);
                   setPlaybackError(
                     activeSource.format === 'MKV' || activeSource.format === 'AVI'
-                      ? 'This MKV video codec is not supported by your browser inline. Tap Download below to save and play.'
+                      ? 'Could not stream this MKV/AVI file inline. Tap Download below to save and watch.'
                       : 'Unable to play this video right now. Tap Download below or retry.'
                   );
                 }}
@@ -572,20 +643,15 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
                     <input
                       type="range"
                       min={0}
-                      max={duration > 0 ? duration : 100}
+                      max={effectiveDuration > 0 ? effectiveDuration : 100}
                       step={0.5}
-                      value={Math.min(currentTime, duration > 0 ? duration : 100)}
-                      onChange={(e) => {
-                        const next = Number(e.target.value);
-                        if (videoRef.current) videoRef.current.currentTime = next;
-                        setCurrentTime(next);
-                        wakeControls();
-                      }}
+                      value={Math.min(currentTime, effectiveDuration > 0 ? effectiveDuration : 100)}
+                      onChange={(e) => seekToTime(Number(e.target.value))}
                       aria-label="Seek video"
                       className="flex-1 h-1.5 accent-[#F97316] cursor-pointer"
                     />
                     <span className="text-[11px] font-mono text-white/75 tabular-nums w-11 shrink-0">
-                      {formatTime(duration)}
+                      {formatTime(effectiveDuration)}
                     </span>
                   </div>
 
@@ -691,7 +757,8 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
                     type="button"
                     onClick={() => {
                       setPlaybackError(null);
-                      setUseProxyFallback(false);
+                      setTranscodeOffsetSec(0);
+                      setStreamMode(activeSource && isAviFormat(activeSource.url) ? 'transcode' : 'direct');
                       videoRef.current?.load();
                       videoRef.current?.play().catch(() => {});
                     }}
@@ -736,7 +803,9 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
                   type="button"
                   onClick={() => {
                     setSelectedSourceIdx(idx);
-                    setUseProxyFallback(false);
+                    setTranscodeOffsetSec(0);
+                    setProbedDurationSec(0);
+                    setStreamMode(isAviFormat(src.url) ? 'transcode' : 'direct');
                     setPlaybackError(null);
                   }}
                   className={`h-9 px-3 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap ${
@@ -759,7 +828,7 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
             </button>
             {directDownloadHref && (
               <a
-                href={directDownloadHref}
+                href={streamMode === 'direct' ? directDownloadHref : proxyDownloadHref}
                 download
                 className="inline-flex items-center gap-1.5 h-9 px-4 rounded-xl bg-[#F97316] hover:bg-[#EA580C] text-xs font-semibold text-white transition-colors"
               >
@@ -770,6 +839,7 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
           </div>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 };

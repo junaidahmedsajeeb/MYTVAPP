@@ -9,6 +9,7 @@ import {
   X,
 } from 'lucide-react';
 import React, { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import type { BdixSite, ReachabilityResult } from '../types.ts';
 import { getHostnameLabel, isSafeHttpUrl } from '../utils/networkProbe.ts';
 
@@ -131,8 +132,8 @@ export const PortalViewerModal: React.FC<PortalViewerModalProps> = ({
     setReloadTick((n) => n + 1);
   };
 
-  return (
-    <div className="fixed inset-0 z-[60] flex flex-col bg-[#06080C] fanta-modal-enter">
+  return createPortal(
+    <div className="fixed inset-0 z-[75] flex flex-col bg-[#06080C] fanta-modal-enter">
       {/* Smart Minimal Top Navigation Bar with Always-Visible Home & Back */}
       <header className="relative flex items-center justify-between gap-2 px-2.5 sm:px-4 h-12 sm:h-13 bg-[#0C0F16] border-b border-white/10 shrink-0">
         {/* Left: Home + Back + Site Identity */}
@@ -382,6 +383,7 @@ export const PortalViewerModal: React.FC<PortalViewerModalProps> = ({
           </>
         )}
       </div>
-    </div>
+    </div>,
+    document.body
   );
 };

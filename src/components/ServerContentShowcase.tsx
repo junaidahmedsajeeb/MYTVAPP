@@ -17,6 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import type {
   BdixSite,
   MediaCatalogCategory,
@@ -766,6 +767,20 @@ export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
     });
   };
 
+  useEffect(() => {
+    if (!activeCard) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setActiveCard(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [activeCard]);
+
   const activeSiteObj = activeCard ? sites.find((s) => s.id === activeCard.siteId) || null : null;
   const activeReach = activeSiteObj ? reachability[activeSiteObj.url] : undefined;
   const activeMirrors = activeCard
@@ -1162,106 +1177,108 @@ export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
         </div>
       )}
 
-      {/* Content Details Bottom-Sheet / Modal */}
-      {activeCard && (
-        <div
-          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/84 p-0 sm:p-4"
-          onClick={() => setActiveCard(null)}
-        >
+      {/* Content Details Bottom-Sheet / Modal (portaled to body so fixed inset-0 always covers 100% viewport) */}
+      {activeCard &&
+        createPortal(
           <div
-            className="fanta-modal-enter w-full max-w-lg max-h-[90dvh] flex flex-col overflow-hidden rounded-t-2xl sm:rounded-2xl bg-[#141724] border border-white/15 shadow-2xl pb-safe"
-            onClick={(e) => e.stopPropagation()}
+            className="fixed inset-0 z-[70] flex items-end sm:items-center justify-center bg-black/84 p-0 sm:p-4"
+            onClick={() => setActiveCard(null)}
           >
-            <div className="sm:hidden flex justify-center pt-2 pb-1 bg-[#0B0E14] shrink-0" aria-hidden="true">
-              <span className="w-10 h-1 rounded-full bg-white/25" />
-            </div>
-            <div className="relative h-44 sm:h-52 bg-[#0B0E14] overflow-hidden shrink-0">
-              {isValidPosterSrc(activeCard.posterUrl) && (
-                <img
-                  src={getPosterCandidates(activeCard.posterUrl)[0]}
-                  alt={activeCard.title}
-                  referrerPolicy="no-referrer"
-                  onError={(e) => {
-                    const fallback = getPosterCandidates(activeCard.posterUrl)[1];
-                    if (fallback && e.currentTarget.src !== fallback) {
-                      e.currentTarget.src = fallback;
-                    } else {
-                      e.currentTarget.style.display = 'none';
-                    }
-                  }}
-                  className="w-full h-full object-cover"
-                />
-              )}
-              <div className="absolute inset-0 bg-gradient-to-t from-[#141724] via-black/40 to-transparent" />
-              <button
-                type="button"
-                onClick={() => setActiveCard(null)}
-                aria-label="Close details"
-                className="absolute top-3 right-3 p-2 rounded-full bg-black/60 text-white hover:bg-black/85 transition-colors"
-              >
-                <X className="w-4 h-4" />
-              </button>
-              <div className="absolute bottom-3 left-5 right-5 space-y-1">
-                <p className="text-xs font-semibold text-[#FDBA74]">
-                  {activeCard.serverName} · {activeCard.category}
-                  {activeCard.year ? ` · ${activeCard.year}` : ''}
-                </p>
-                <h3 className="font-display text-lg sm:text-xl font-semibold text-white line-clamp-2">
-                  {activeCard.title}
-                </h3>
+            <div
+              className="fanta-modal-enter w-full max-w-lg max-h-[90dvh] flex flex-col overflow-hidden rounded-t-2xl sm:rounded-2xl bg-[#141724] border border-white/15 shadow-2xl pb-safe"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="sm:hidden flex justify-center pt-2 pb-1 bg-[#0B0E14] shrink-0" aria-hidden="true">
+                <span className="w-10 h-1 rounded-full bg-white/25" />
               </div>
-            </div>
-
-            <div className="p-4 sm:p-5 space-y-4 overflow-y-auto overscroll-contain">
-              <p className="text-sm text-slate-300 leading-relaxed">{activeCard.subtitle}</p>
-
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-400 tabular-nums">
-                {activeCard.quality && <span>{activeCard.quality.replace(/\|/g, ' · ')}</span>}
-                {activeCard.views && <span>· {activeCard.views}</span>}
-                {activeCard.language && <span>· {activeCard.language}</span>}
-                {activeReach?.latencyMs && (
-                  <span className="text-emerald-400">· {activeReach.latencyMs} ms</span>
+              <div className="relative h-44 sm:h-52 bg-[#0B0E14] overflow-hidden shrink-0">
+                {isValidPosterSrc(activeCard.posterUrl) && (
+                  <img
+                    src={getPosterCandidates(activeCard.posterUrl)[0]}
+                    alt={activeCard.title}
+                    referrerPolicy="no-referrer"
+                    onError={(e) => {
+                      const fallback = getPosterCandidates(activeCard.posterUrl)[1];
+                      if (fallback && e.currentTarget.src !== fallback) {
+                        e.currentTarget.src = fallback;
+                      } else {
+                        e.currentTarget.style.display = 'none';
+                      }
+                    }}
+                    className="w-full h-full object-cover"
+                  />
                 )}
-                <span className="font-mono">· {getHostnameLabel(activeCard.url)}</span>
+                <div className="absolute inset-0 bg-gradient-to-t from-[#141724] via-black/40 to-transparent" />
+                <button
+                  type="button"
+                  onClick={() => setActiveCard(null)}
+                  aria-label="Close details"
+                  className="absolute top-3 right-3 p-2 rounded-full bg-black/60 text-white hover:bg-black/85 transition-colors"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+                <div className="absolute bottom-3 left-5 right-5 space-y-1">
+                  <p className="text-xs font-semibold text-[#FDBA74]">
+                    {activeCard.serverName} · {activeCard.category}
+                    {activeCard.year ? ` · ${activeCard.year}` : ''}
+                  </p>
+                  <h3 className="font-display text-lg sm:text-xl font-semibold text-white line-clamp-2">
+                    {activeCard.title}
+                  </h3>
+                </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2.5 pt-1">
-                <button
-                  type="button"
-                  onClick={() => {
-                    const selected = activeCard;
-                    const targetSite = activeSiteObj;
-                    setActiveCard(null);
-                    if (onPlayDirect) {
-                      onPlayDirect(selected);
-                    } else if (targetSite && isSafeHttpUrl(selected.url)) {
-                      onOpenPortalModal(targetSite, selected.url);
-                    }
-                  }}
-                  className="flex-1 sm:flex-none inline-flex items-center justify-center gap-2 h-11 px-6 rounded-xl bg-[#F97316] hover:bg-[#EA580C] text-sm font-semibold text-white active:scale-[0.98]"
-                >
-                  <Play className="w-4 h-4 fill-current" />
-                  Play Now
-                </button>
+              <div className="p-4 sm:p-5 space-y-4 overflow-y-auto overscroll-contain">
+                <p className="text-sm text-slate-300 leading-relaxed">{activeCard.subtitle}</p>
 
-                <button
-                  type="button"
-                  disabled={downloadingId === activeCard.id}
-                  onClick={() => void handleQuickDownload(activeCard)}
-                  className="flex-1 sm:flex-none inline-flex items-center justify-center gap-2 h-11 px-6 rounded-xl bg-white/12 hover:bg-white/20 text-sm font-semibold text-white transition-colors disabled:opacity-60"
-                >
-                  {downloadingId === activeCard.id ? (
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                  ) : (
-                    <Download className="w-4 h-4" />
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-400 tabular-nums">
+                  {activeCard.quality && <span>{activeCard.quality.replace(/\|/g, ' · ')}</span>}
+                  {activeCard.views && <span>· {activeCard.views}</span>}
+                  {activeCard.language && <span>· {activeCard.language}</span>}
+                  {activeReach?.latencyMs && (
+                    <span className="text-emerald-400">· {activeReach.latencyMs} ms</span>
                   )}
-                  Download
-                </button>
+                  <span className="font-mono">· {getHostnameLabel(activeCard.url)}</span>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const selected = activeCard;
+                      const targetSite = activeSiteObj;
+                      setActiveCard(null);
+                      if (onPlayDirect) {
+                        onPlayDirect(selected);
+                      } else if (targetSite && isSafeHttpUrl(selected.url)) {
+                        onOpenPortalModal(targetSite, selected.url);
+                      }
+                    }}
+                    className="flex-1 sm:flex-none inline-flex items-center justify-center gap-2 h-11 px-6 rounded-xl bg-[#F97316] hover:bg-[#EA580C] text-sm font-semibold text-white active:scale-[0.98]"
+                  >
+                    <Play className="w-4 h-4 fill-current" />
+                    Play Now
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={downloadingId === activeCard.id}
+                    onClick={() => void handleQuickDownload(activeCard)}
+                    className="flex-1 sm:flex-none inline-flex items-center justify-center gap-2 h-11 px-6 rounded-xl bg-white/12 hover:bg-white/20 text-sm font-semibold text-white transition-colors disabled:opacity-60"
+                  >
+                    {downloadingId === activeCard.id ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <Download className="w-4 h-4" />
+                    )}
+                    Download
+                  </button>
+                </div>
               </div>
             </div>
-          </div>
-        </div>
-      )}
+          </div>,
+          document.body
+        )}
     </section>
   );
 };
