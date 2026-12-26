@@ -15,7 +15,7 @@ import {
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { BdixSite, MediaCatalogItem } from '../types.ts';
-import { getHostnameLabel, isSafeHttpUrl } from '../utils/networkProbe.ts';
+import { getHostnameLabel, isPrivateOrBdixIp, isSafeHttpUrl } from '../utils/networkProbe.ts';
 
 interface ResolvedMediaSource {
   url: string;
@@ -77,6 +77,25 @@ function isAviFormat(rawUrl: string): boolean {
   return /\.avi(\?|$|#)/i.test(rawUrl);
 }
 
+const PREFER_PROXY_KEY = 'fanta-prefer-proxy-private';
+
+function getInitialStreamMode(rawUrl: string): StreamMode {
+  if (isAviFormat(rawUrl)) return 'transcode';
+  if (typeof window !== 'undefined') {
+    if (window.location.protocol === 'https:' && rawUrl.startsWith('http://')) {
+      return 'proxy';
+    }
+    try {
+      if (isPrivateOrBdixIp(rawUrl) && window.sessionStorage.getItem(PREFER_PROXY_KEY) === '1') {
+        return 'proxy';
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }
+  return 'direct';
+}
+
 export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
   item,
   onClose,
@@ -125,6 +144,19 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
     if (!directDownloadHref) return '';
     return toStreamProxyUrl(directDownloadHref, true);
   }, [directDownloadHref]);
+
+  // Never send a phone on 4G straight to a private 10.x / 172.16-31.x / 192.168.x IP
+  const safeDownloadHref = useMemo(() => {
+    if (!directDownloadHref) return '';
+    const isMixed =
+      typeof window !== 'undefined' &&
+      window.location.protocol === 'https:' &&
+      directDownloadHref.startsWith('http://');
+    if (streamMode !== 'direct' || isPrivateOrBdixIp(directDownloadHref) || isMixed) {
+      return proxyDownloadHref;
+    }
+    return directDownloadHref;
+  }, [directDownloadHref, proxyDownloadHref, streamMode]);
 
   const wakeControls = useCallback(() => {
     setControlsVisible(true);
@@ -187,7 +219,7 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
         ],
         downloadUrl: directCandidate,
       });
-      setStreamMode(isAviFormat(directCandidate) ? 'transcode' : 'direct');
+      setStreamMode(getInitialStreamMode(directCandidate));
       setLoading(false);
       return;
     }
@@ -202,6 +234,10 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
         if (cancelled) return;
         setResolved(data);
         setSelectedSourceIdx(0);
+        const firstSrc = data.sources?.[0]?.url;
+        if (firstSrc) {
+          setStreamMode(getInitialStreamMode(firstSrc));
+        }
       })
       .catch(() => {
         if (cancelled) return;
@@ -279,11 +315,19 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
       hls.on(Hls.Events.ERROR, (_e, data) => {
         if (data.fatal) {
           if (streamMode === 'direct') {
+            if (isPrivateOrBdixIp(activeSource.url)) {
+              try {
+                window.sessionStorage.setItem(PREFER_PROXY_KEY, '1');
+              } catch {
+                // ignore
+              }
+            }
             setStreamMode('proxy');
             return;
           }
           setIsBuffering(false);
-          setPlaybackError('This stream could not play inline. Tap Download to save and watch.');
+          setPlaybackError('This stream could not play on this network right now.');
+          window.dispatchEvent(new CustomEvent('fanta:media-unplayable', { detail: item.id }));
         }
       });
       return () => {
@@ -511,9 +555,9 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
             </h2>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
-            {directDownloadHref && (
+            {safeDownloadHref && (
               <a
-                href={streamMode === 'direct' ? directDownloadHref : proxyDownloadHref}
+                href={safeDownloadHref}
                 download
                 className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg bg-[#F97316] hover:bg-[#EA580C] text-xs font-semibold text-white transition-colors whitespace-nowrap"
               >
@@ -594,6 +638,13 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
                   // 3-step real fallback: Direct -> Range Proxy -> Live FFmpeg MP4 remux/transcode
                   if (activeSource && isSafeHttpUrl(activeSource.url)) {
                     if (streamMode === 'direct') {
+                      if (isPrivateOrBdixIp(activeSource.url)) {
+                        try {
+                          window.sessionStorage.setItem(PREFER_PROXY_KEY, '1');
+                        } catch {
+                          // ignore
+                        }
+                      }
                       setStreamMode('proxy');
                       setIsBuffering(true);
                       return;
@@ -608,9 +659,12 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
                   setIsBuffering(false);
                   setPlaybackError(
                     activeSource.format === 'MKV' || activeSource.format === 'AVI'
-                      ? 'Could not stream this MKV/AVI file inline. Tap Download below to save and watch.'
-                      : 'Unable to play this video right now. Tap Download below or retry.'
+                      ? 'Could not stream this MKV/AVI video right now. It will be hidden from the list for this session.'
+                      : 'This video is unreachable from this network right now.'
                   );
+                  if (item) {
+                    window.dispatchEvent(new CustomEvent('fanta:media-unplayable', { detail: item.id }));
+                  }
                 }}
                 className={`w-full h-full ${fitClass}`}
               />
@@ -758,7 +812,7 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
                     onClick={() => {
                       setPlaybackError(null);
                       setTranscodeOffsetSec(0);
-                      setStreamMode(activeSource && isAviFormat(activeSource.url) ? 'transcode' : 'direct');
+                      setStreamMode(getInitialStreamMode(activeSource.url));
                       videoRef.current?.load();
                       videoRef.current?.play().catch(() => {});
                     }}
@@ -826,9 +880,9 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
               {isPlaying ? <Pause className="w-3.5 h-3.5 fill-current" /> : <Play className="w-3.5 h-3.5 fill-current" />}
               {isPlaying ? 'Pause' : 'Play'}
             </button>
-            {directDownloadHref && (
+            {safeDownloadHref && (
               <a
-                href={streamMode === 'direct' ? directDownloadHref : proxyDownloadHref}
+                href={safeDownloadHref}
                 download
                 className="inline-flex items-center gap-1.5 h-9 px-4 rounded-xl bg-[#F97316] hover:bg-[#EA580C] text-xs font-semibold text-white transition-colors"
               >

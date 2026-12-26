@@ -24,7 +24,7 @@ import type {
   MediaCatalogItem,
   ReachabilityResult,
 } from '../types.ts';
-import { getHostnameLabel, isSafeHttpUrl } from '../utils/networkProbe.ts';
+import { getHostnameLabel, isPrivateOrBdixIp, isSafeHttpUrl } from '../utils/networkProbe.ts';
 
 interface ServerContentShowcaseProps {
   sites: BdixSite[];
@@ -512,6 +512,7 @@ export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
   const [loadedIds, setLoadedIds] = useState<Set<string>>(new Set());
   const [brokenIds, setBrokenIds] = useState<Set<string>>(new Set());
   const [initialLoading, setInitialLoading] = useState(true);
+  const [playabilityChecked, setPlayabilityChecked] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [pollAttempts, setPollAttempts] = useState(0);
   const [viewAllShelf, setViewAllShelf] = useState<{
@@ -567,6 +568,9 @@ export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
         setLiveItems(data.items as MediaCatalogItem[]);
         if (force) setBrokenIds(new Set());
       }
+      if (typeof data.playabilityChecked === 'boolean') {
+        setPlayabilityChecked(data.playabilityChecked);
+      }
     } catch {
       // keep existing items
     } finally {
@@ -585,15 +589,32 @@ export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
     return () => window.clearInterval(timer);
   }, [fetchLiveCatalog]);
 
+  // Hide any movie immediately in this session if all 3 playback modes fail in MediaPlayerModal
+  useEffect(() => {
+    const onUnplayable = (e: Event) => {
+      const id = (e as CustomEvent<string>).detail;
+      if (typeof id === 'string' && id) {
+        setBrokenIds((prev) => {
+          if (prev.has(id)) return prev;
+          const next = new Set(prev);
+          next.add(id);
+          return next;
+        });
+      }
+    };
+    window.addEventListener('fanta:media-unplayable', onUnplayable);
+    return () => window.removeEventListener('fanta:media-unplayable', onUnplayable);
+  }, []);
+
   // Smart retry polling right after cold start / partial cache so dashboard populates completely
   useEffect(() => {
-    if (liveItems.length >= 10 || initialLoading || pollAttempts >= 6) return;
+    if (playabilityChecked || liveItems.length >= 10 || initialLoading || pollAttempts >= 6) return;
     const t = window.setTimeout(() => {
       setPollAttempts((n) => n + 1);
       void fetchLiveCatalog(false);
     }, 3200);
     return () => window.clearTimeout(t);
-  }, [liveItems.length, initialLoading, pollAttempts, fetchLiveCatalog]);
+  }, [playabilityChecked, liveItems.length, initialLoading, pollAttempts, fetchLiveCatalog]);
 
   const realItems = useMemo(() => {
     const seen = new Set<string>();
@@ -733,24 +754,39 @@ export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
   const handleQuickDownload = useCallback(async (item: MediaCatalogItem) => {
     setDownloadingId(item.id);
     try {
-      const targetUrl = await resolveBestDownloadUrl(item);
+      const rawTarget = await resolveBestDownloadUrl(item);
+      // Route private/BDIX IPs & mixed-content HTTP downloads through FanTa's same-origin proxy
+      // so phones on 4G never get redirected to an unreachable 10.100.100.10:89 tab (ERR_CONNECTION_REFUSED)
+      const isMixed =
+        typeof window !== 'undefined' &&
+        window.location.protocol === 'https:' &&
+        rawTarget.startsWith('http://');
+      const finalHref =
+        isSafeHttpUrl(rawTarget) && (isPrivateOrBdixIp(rawTarget) || isMixed)
+          ? `/api/catalog/stream?url=${encodeURIComponent(rawTarget)}&download=1`
+          : rawTarget;
       setDownloadFeedback({
         id: item.id,
-        url: targetUrl,
+        url: finalHref,
         label: cleanDisplayTitle(item.title),
       });
       const a = document.createElement('a');
-      a.href = targetUrl;
+      a.href = finalHref;
       a.download = '';
-      a.target = '_blank';
-      a.rel = 'noopener noreferrer';
+      if (!finalHref.startsWith('/api/')) {
+        a.rel = 'noopener noreferrer';
+      }
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
     } catch {
+      const fallbackUrl =
+        isSafeHttpUrl(item.url) && isPrivateOrBdixIp(item.url)
+          ? `/api/catalog/stream?url=${encodeURIComponent(item.url)}&download=1`
+          : item.url;
       setDownloadFeedback({
         id: item.id,
-        url: item.url,
+        url: fallbackUrl,
         label: cleanDisplayTitle(item.title),
       });
     } finally {
@@ -959,7 +995,6 @@ export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
             <a
               href={downloadFeedback.url}
               download
-              target="_blank"
               rel="noopener noreferrer"
               className="px-3 py-1.5 rounded-lg bg-[#F97316] hover:bg-[#EA580C] font-semibold text-white whitespace-nowrap"
             >
@@ -1063,18 +1098,41 @@ export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
         )}
       </div>
 
-      {/* Silent Frosted Poster Skeletons (never shows "Loading..." or "Syncing..." text) */}
+      {/* Silent Frosted Poster Skeletons while initializing, or clean honest state if 0 playable videos are reachable */}
       {realItems.length === 0 ? (
-        <div className="relative z-10 rounded-2xl sm:rounded-3xl bg-white/[0.06] border border-white/[0.12] p-4 sm:p-5">
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3 sm:gap-4">
-            {Array.from({ length: 10 }).map((_, idx) => (
-              <div
-                key={idx}
-                className="aspect-[2/3] w-full rounded-xl bg-white/[0.07] border border-white/10 animate-pulse"
-              />
-            ))}
+        playabilityChecked && !initialLoading ? (
+          <div className="relative z-10 rounded-2xl sm:rounded-3xl bg-white/[0.05] border border-white/[0.1] p-6 sm:p-8 text-center space-y-3">
+            <p className="text-sm font-medium text-slate-200">
+              No playable movies are reachable from this network right now.
+            </p>
+            <p className="text-xs text-slate-400 max-w-md mx-auto">
+              Unreachable or broken BDIX streams are hidden automatically. Connect to your ISP/BDIX network or tap Check Again.
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                setPlayabilityChecked(false);
+                setPollAttempts(0);
+                void fetchLiveCatalog(true);
+              }}
+              className="inline-flex items-center gap-2 h-9 px-4 rounded-xl bg-[#F97316] hover:bg-[#EA580C] text-xs font-semibold text-white transition-colors"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
+              Check Again
+            </button>
           </div>
-        </div>
+        ) : (
+          <div className="relative z-10 rounded-2xl sm:rounded-3xl bg-white/[0.06] border border-white/[0.12] p-4 sm:p-5">
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3 sm:gap-4">
+              {Array.from({ length: 10 }).map((_, idx) => (
+                <div
+                  key={idx}
+                  className="aspect-[2/3] w-full rounded-xl bg-white/[0.07] border border-white/10 animate-pulse"
+                />
+              ))}
+            </div>
+          </div>
+        )
       ) : viewAllShelf ? (
         <div className="relative z-10 rounded-2xl sm:rounded-3xl bg-white/[0.065] border border-white/[0.12] p-4 sm:p-5 space-y-5">
           <div className="flex items-center justify-between gap-3 border-b border-white/12 pb-3">

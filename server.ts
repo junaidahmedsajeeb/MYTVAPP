@@ -1202,6 +1202,48 @@ async function startServer() {
   let lastLiveCatalog: LiveCatalogRecord[] = [];
   let lastCatalogSyncAt = 0;
 
+  // Always block loopback, metadata & link-local SSRF targets
+  const isBlockedSsrfHost = (rawHost: string): boolean => {
+    const h = rawHost.toLowerCase().replace(/^www\./, '');
+    return (
+      !h ||
+      h === 'localhost' ||
+      h === '127.0.0.1' ||
+      h === '::1' ||
+      h === '0.0.0.0' ||
+      h.startsWith('169.254.') ||
+      h.startsWith('127.')
+    );
+  };
+
+  // Persistent maps so background HTML refreshes NEVER wipe already-resolved direct MP4/MKV URLs
+  // or drop verified streaming node IPs (e.g. 10.100.100.10:89) from the stream proxy allowlist.
+  const allowedResolvedMediaHosts = new Set<string>();
+  const knownDownloadUrls = new Map<string, string>();
+  interface PlayabilityEntry {
+    status: 'playable' | 'unplayable';
+    checkedAt: number;
+    httpStatus?: number;
+    reason?: string;
+  }
+  const playabilityCache = new Map<string, PlayabilityEntry>();
+  let playabilityChecked = false;
+  let playabilityJobRunning = false;
+
+  const registerResolvedMediaUrl = (pageUrl: string | undefined, downloadUrl: string | undefined) => {
+    if (!downloadUrl || !isSafeHttpUrl(downloadUrl)) return;
+    try {
+      const h = new URL(downloadUrl).hostname.toLowerCase().replace(/^www\./, '');
+      if (isBlockedSsrfHost(h)) return;
+      allowedResolvedMediaHosts.add(h);
+      if (pageUrl && isSafeHttpUrl(pageUrl)) {
+        knownDownloadUrls.set(pageUrl, downloadUrl);
+      }
+    } catch {
+      // ignore invalid URL
+    }
+  };
+
   try {
     if (fs.existsSync(CATALOG_CACHE_FILE)) {
       const parsedCache = JSON.parse(fs.readFileSync(CATALOG_CACHE_FILE, 'utf8')) as {
@@ -1217,6 +1259,9 @@ async function startServer() {
         lastLiveCatalog = parsedCache.items.filter(
           (item) => !isGarbageCatalogItem(item.title, item.url, item.posterUrl)
         );
+        for (const item of lastLiveCatalog) {
+          registerResolvedMediaUrl(item.url, item.downloadUrl);
+        }
       }
       if (typeof parsedCache.syncedAt === 'number' && lastLiveCatalog.length >= 10) {
         lastCatalogSyncAt = parsedCache.syncedAt;
@@ -1226,25 +1271,27 @@ async function startServer() {
     // Ignore corrupted cache
   }
 
-  // Instant zero-wait fallback: load bundled real showcase snapshot if cache is missing/small
-  if (lastLiveCatalog.length < 10) {
-    try {
-      if (fs.existsSync(CATALOG_SEED_FILE)) {
-        const seedJson = JSON.parse(fs.readFileSync(CATALOG_SEED_FILE, 'utf8')) as {
-          items?: LiveCatalogRecord[];
-        };
-        if (Array.isArray(seedJson.items)) {
-          const seedClean = seedJson.items.filter(
-            (item) => !isGarbageCatalogItem(item.title, item.url, item.posterUrl)
-          );
-          if (seedClean.length > lastLiveCatalog.length) {
-            lastLiveCatalog = seedClean;
-          }
+  // Always seed known resolved download URLs & stream hosts from bundled catalog-seed.json
+  // even when catalog-cache.json already exists, and use seed items if cache is missing/small.
+  try {
+    if (fs.existsSync(CATALOG_SEED_FILE)) {
+      const seedJson = JSON.parse(fs.readFileSync(CATALOG_SEED_FILE, 'utf8')) as {
+        items?: LiveCatalogRecord[];
+      };
+      if (Array.isArray(seedJson.items)) {
+        const seedClean = seedJson.items.filter(
+          (item) => !isGarbageCatalogItem(item.title, item.url, item.posterUrl)
+        );
+        for (const item of seedClean) {
+          registerResolvedMediaUrl(item.url, item.downloadUrl);
+        }
+        if (lastLiveCatalog.length < 10 && seedClean.length > lastLiveCatalog.length) {
+          lastLiveCatalog = seedClean;
         }
       }
-    } catch {
-      // Ignore missing seed snapshot
     }
+  } catch {
+    // Ignore missing seed snapshot
   }
 
   const saveCatalogCache = () => {
@@ -2907,11 +2954,28 @@ async function startServer() {
       })
     );
 
-    // Deduplicate, run final garbage defense-in-depth filter, and sort newest first
+    // Deduplicate, preserve known direct download URLs, run final garbage filter, and sort newest first
+    const prevByUrl = new Map<string, LiveCatalogRecord>();
+    for (const prev of lastLiveCatalog) prevByUrl.set(prev.url, prev);
+
     const dedup = new Map<string, LiveCatalogRecord>();
     for (const item of pulled) {
       if (isGarbageCatalogItem(item.title, item.url, item.posterUrl)) continue;
-      if (!dedup.has(item.url)) dedup.set(item.url, item);
+      if (dedup.has(item.url)) continue;
+      const existingDl =
+        item.downloadUrl ||
+        knownDownloadUrls.get(item.url) ||
+        prevByUrl.get(item.url)?.downloadUrl;
+      if (existingDl && isSafeHttpUrl(existingDl)) {
+        registerResolvedMediaUrl(item.url, existingDl);
+        dedup.set(item.url, {
+          ...item,
+          downloadUrl: existingDl,
+          playableDirect: /\.(mp4|m4v|webm|mkv|m3u8|avi|mov)(\?|$|#)/i.test(existingDl) || item.playableDirect,
+        });
+      } else {
+        dedup.set(item.url, item);
+      }
     }
     const sorted = Array.from(dedup.values())
       .sort((a, b) => b.firstSeenAt - a.firstSeenAt)
@@ -2923,8 +2987,198 @@ async function startServer() {
       lastCatalogSyncAt = sorted.length >= 10 ? now : 0;
       saveCatalogCache();
       void prewarmPosterCache(sorted);
+      void resolveMissingShowtimeLinks(sorted).then(() => verifyCatalogPlayability(lastLiveCatalog));
+    } else {
+      void verifyCatalogPlayability(lastLiveCatalog);
     }
     return lastLiveCatalog;
+  }
+
+  // Silently resolve Showtime BD /movie/Download/<id> redirects (manual redirect only — never hangs)
+  async function resolveMissingShowtimeLinks(items: LiveCatalogRecord[]): Promise<void> {
+    const missing = items
+      .filter(
+        (i) =>
+          !i.downloadUrl &&
+          /showtimebd\.com\/movie\/SingleMovie\/(\d+)/i.test(i.url)
+      )
+      .slice(0, 36);
+    if (missing.length === 0) return;
+
+    let idx = 0;
+    const workerCount = Math.min(4, missing.length);
+    const workers = Array.from({ length: workerCount }, async () => {
+      while (idx < missing.length) {
+        const item = missing[idx++];
+        const m = item.url.match(/\/movie\/SingleMovie\/(\d+)/i);
+        if (!m) continue;
+        const dlProbe = `http://showtimebd.com/movie/Download/${m[1]}`;
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 4000);
+        try {
+          const resp = await fetch(dlProbe, {
+            method: 'GET',
+            redirect: 'manual',
+            signal: ctrl.signal,
+            headers: {
+              'User-Agent':
+                'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+              Referer: 'http://showtimebd.com/',
+            },
+          });
+          const loc = resp.headers.get('location');
+          try {
+            await resp.body?.cancel();
+          } catch {
+            // ignore
+          }
+          if (loc && resp.status >= 300 && resp.status < 400) {
+            const absLoc = new URL(loc, dlProbe).toString();
+            if (isSafeHttpUrl(absLoc) && /\.(mp4|m4v|webm|mkv|m3u8|avi|mov)(\?|$|#)/i.test(absLoc)) {
+              registerResolvedMediaUrl(item.url, absLoc);
+              item.downloadUrl = absLoc;
+              item.playableDirect = true;
+            }
+          }
+        } catch {
+          // ignore transient failures
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+    });
+    await Promise.all(workers);
+    saveCatalogCache();
+  }
+
+  // Silently probe resolved video files so confirmed dead/refused/404 videos are NEVER shown in the UI
+  async function probePlayableVideoUrl(rawUrl: string): Promise<PlayabilityEntry> {
+    const now = Date.now();
+    if (!isSafeHttpUrl(rawUrl)) {
+      return { status: 'unplayable', checkedAt: now, reason: 'invalid_url' };
+    }
+    let parsed: URL;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      return { status: 'unplayable', checkedAt: now, reason: 'invalid_url' };
+    }
+    if (isBlockedSsrfHost(parsed.hostname)) {
+      return { status: 'unplayable', checkedAt: now, reason: 'blocked_host' };
+    }
+
+    const doProbe = async (method: 'HEAD' | 'GET', range?: string) => {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 3200);
+      try {
+        const headers: Record<string, string> = {
+          'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+          Referer: `${parsed.origin}/`,
+        };
+        if (range) headers.Range = range;
+        const resp = await fetch(parsed.toString(), {
+          method,
+          redirect: 'follow',
+          signal: ctrl.signal,
+          headers,
+        });
+        const ct = (resp.headers.get('content-type') || '').toLowerCase();
+        const status = resp.status;
+        try {
+          await resp.body?.cancel();
+        } catch {
+          // ignore
+        }
+        return { ok: true as const, status, ct };
+      } catch {
+        return { ok: false as const, status: 0, ct: '' };
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+
+    let result = await doProbe('HEAD');
+    if (result.ok && (result.status === 403 || result.status === 405 || result.status === 501)) {
+      result = await doProbe('GET', 'bytes=0-1023');
+    }
+    if (!result.ok) {
+      return { status: 'unplayable', checkedAt: now, httpStatus: 0, reason: 'unreachable' };
+    }
+    if ((result.status === 200 || result.status === 206) && !result.ct.includes('text/html')) {
+      return { status: 'playable', checkedAt: now, httpStatus: result.status };
+    }
+    return {
+      status: 'unplayable',
+      checkedAt: now,
+      httpStatus: result.status,
+      reason: result.ct.includes('text/html') ? 'html_response' : `http_${result.status}`,
+    };
+  }
+
+  async function verifyCatalogPlayability(items: LiveCatalogRecord[], force = false): Promise<void> {
+    if (playabilityJobRunning) return;
+    playabilityJobRunning = true;
+    try {
+      const now = Date.now();
+      const PLAYABLE_TTL = 8 * 60 * 1000;
+      const UNPLAYABLE_TTL = 4 * 60 * 1000;
+      const uniqueTargets: { url: string; hostKey: string }[] = [];
+      const seen = new Set<string>();
+
+      for (const item of items) {
+        const dl = item.downloadUrl || knownDownloadUrls.get(item.url);
+        if (!dl || !isSafeHttpUrl(dl) || seen.has(dl)) continue;
+        seen.add(dl);
+        const cached = playabilityCache.get(dl);
+        if (!force && cached) {
+          const ttl = cached.status === 'playable' ? PLAYABLE_TTL : UNPLAYABLE_TTL;
+          if (now - cached.checkedAt < ttl) continue;
+        }
+        try {
+          const hostKey = new URL(dl).host.toLowerCase();
+          uniqueTargets.push({ url: dl, hostKey });
+        } catch {
+          // ignore
+        }
+      }
+
+      if (uniqueTargets.length === 0) {
+        playabilityChecked = true;
+        return;
+      }
+
+      // Fast-fail per dead host:port so 30 unreachable items on 10.100.100.10:89 settle in ~4s
+      const hostFailures = new Map<string, number>();
+      const hostSuccesses = new Map<string, number>();
+      let cursor = 0;
+      const workers = Array.from({ length: Math.min(4, uniqueTargets.length) }, async () => {
+        while (cursor < uniqueTargets.length) {
+          const { url, hostKey } = uniqueTargets[cursor++];
+          const fails = hostFailures.get(hostKey) || 0;
+          const okCount = hostSuccesses.get(hostKey) || 0;
+          if (okCount === 0 && fails >= 2) {
+            playabilityCache.set(url, {
+              status: 'unplayable',
+              checkedAt: Date.now(),
+              reason: 'host_unreachable',
+            });
+            continue;
+          }
+          const entry = await probePlayableVideoUrl(url);
+          playabilityCache.set(url, entry);
+          if (entry.status === 'playable') {
+            hostSuccesses.set(hostKey, okCount + 1);
+          } else {
+            hostFailures.set(hostKey, fails + 1);
+          }
+        }
+      });
+      await Promise.all(workers);
+      playabilityChecked = true;
+    } finally {
+      playabilityJobRunning = false;
+    }
   }
 
   let posterPrewarmRunning = false;
@@ -2998,34 +3252,69 @@ async function startServer() {
     }
   }
 
-  // Trigger silent background refresh 2s after startup so live updates arrive seamlessly
+  // Trigger silent background refresh + playability verification shortly after startup
   setTimeout(() => {
     void refreshLiveCatalog(false);
+    void verifyCatalogPlayability(lastLiveCatalog);
   }, 2000);
+
+  // Re-verify stream playability silently every 5 minutes so recovered BDIX servers return automatically
+  setInterval(() => {
+    void verifyCatalogPlayability(lastLiveCatalog);
+  }, 5 * 60 * 1000);
 
   // Auto-pull fresh posters & newly added movies every 15 minutes silently in the background
   setInterval(() => {
     void refreshLiveCatalog(true);
   }, 15 * 60 * 1000);
 
-  // Live catalog endpoint: ALWAYS instant (<10ms) from cache/seed — all scraping happens silently in the background.
+  // Live catalog endpoint: ALWAYS instant (<10ms) from cache/seed — all scraping & playability checks happen in the background.
+  // Confirmed unplayable videos (404 / 502 / connection refused / HTML error pages) are NEVER returned to the UI.
   app.get('/api/catalog/live-items', (req, res) => {
     const force = req.query.force === '1';
-    const cleanOut = lastLiveCatalog.filter(
-      (item) => !isGarbageCatalogItem(item.title, item.url, item.posterUrl)
-    );
+    const cleanOut = lastLiveCatalog
+      .filter((item) => !isGarbageCatalogItem(item.title, item.url, item.posterUrl))
+      .map((item) => {
+        const knownDl = item.downloadUrl || knownDownloadUrls.get(item.url);
+        if (knownDl && knownDl !== item.downloadUrl) {
+          return {
+            ...item,
+            downloadUrl: knownDl,
+            playableDirect: /\.(mp4|m4v|webm|mkv|m3u8|avi|mov)(\?|$|#)/i.test(knownDl) || item.playableDirect,
+          };
+        }
+        return item;
+      });
     if (cleanOut.length !== lastLiveCatalog.length) {
       lastLiveCatalog = cleanOut;
     }
 
-    if (force || cleanOut.length < 10 || Date.now() - lastCatalogSyncAt > 15 * 60 * 1000) {
-      void refreshLiveCatalog(force);
+    if (force) {
+      playabilityCache.clear();
+      playabilityChecked = false;
+      void refreshLiveCatalog(true);
+      void verifyCatalogPlayability(lastLiveCatalog, true);
+    } else if (cleanOut.length < 10 || Date.now() - lastCatalogSyncAt > 15 * 60 * 1000) {
+      void refreshLiveCatalog(false);
     }
+
+    let hiddenUnplayableCount = 0;
+    const playableItems = cleanOut.filter((item) => {
+      if (!item.downloadUrl) return true;
+      const check = playabilityCache.get(item.downloadUrl);
+      if (check && check.status === 'unplayable') {
+        hiddenUnplayableCount += 1;
+        return false;
+      }
+      return true;
+    });
 
     res.setHeader('Cache-Control', 'no-store');
     res.json({
-      items: cleanOut,
+      items: playableItems,
       syncing: false,
+      playabilityChecked,
+      hiddenUnplayableCount,
       checkedAt: lastCatalogSyncAt ? new Date(lastCatalogSyncAt).toISOString() : new Date().toISOString(),
     });
   });
@@ -3336,6 +3625,7 @@ async function startServer() {
           resolvedAt: Date.now(),
         };
         resolveMediaCache.set(cacheKey, payload);
+        registerResolvedMediaUrl(cacheKey, redirected);
         res.json(payload);
         return;
       }
@@ -3383,6 +3673,7 @@ async function startServer() {
             resolvedAt: Date.now(),
           };
           resolveMediaCache.set(cacheKey, payload);
+          registerResolvedMediaUrl(cacheKey, absRedirect);
           res.json(payload);
           return;
         }
@@ -3606,6 +3897,7 @@ async function startServer() {
         if (firstKey) resolveMediaCache.delete(firstKey);
       }
       resolveMediaCache.set(cacheKey, payload);
+      if (primaryDownload) registerResolvedMediaUrl(cacheKey, primaryDownload);
       res.json(payload);
     } catch {
       res.json({
@@ -3621,22 +3913,12 @@ async function startServer() {
     }
   });
 
-  // SSRF-safe allowlist for direct FTP video streaming proxy (registered sites + known direct stream nodes from catalog)
+  // SSRF-safe allowlist for direct FTP video streaming proxy (registered sites + verified resolved stream nodes)
   const isAllowedMediaStreamHost = (hostname: string): boolean => {
     const h = hostname.toLowerCase().replace(/^www\./, '');
-    // Always block loopback, metadata & link-local SSRF targets
-    if (
-      h === 'localhost' ||
-      h === '127.0.0.1' ||
-      h === '::1' ||
-      h === '0.0.0.0' ||
-      h.startsWith('169.254.') ||
-      h.startsWith('127.')
-    ) {
-      return false;
-    }
+    if (isBlockedSsrfHost(h)) return false;
     if (isAllowedCatalogPageHost(h)) return true;
-    // Allow exact hosts already verified inside lastLiveCatalog direct downloadUrl entries
+    if (allowedResolvedMediaHosts.has(h)) return true;
     for (const item of lastLiveCatalog) {
       if (!item.downloadUrl) continue;
       try {
