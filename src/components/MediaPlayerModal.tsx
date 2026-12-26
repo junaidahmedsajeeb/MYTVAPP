@@ -315,6 +315,35 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
           else v.pause();
         }
         wakeControls();
+      } else if (e.key === 'ArrowRight' && activeSource) {
+        e.preventDefault();
+        const v = videoRef.current;
+        if (v && Number.isFinite(v.duration)) {
+          v.currentTime = Math.min(v.duration, v.currentTime + 10);
+          wakeControls();
+        }
+      } else if (e.key === 'ArrowLeft' && activeSource) {
+        e.preventDefault();
+        const v = videoRef.current;
+        if (v) {
+          v.currentTime = Math.max(0, v.currentTime - 10);
+          wakeControls();
+        }
+      } else if ((e.key === 'm' || e.key === 'M') && activeSource) {
+        const v = videoRef.current;
+        if (v) {
+          v.muted = !v.muted;
+          setIsMuted(v.muted);
+          wakeControls();
+        }
+      } else if ((e.key === 'f' || e.key === 'F') && activeSource) {
+        e.preventDefault();
+        const vp = viewportRef.current;
+        if (document.fullscreenElement) {
+          document.exitFullscreen().catch(() => {});
+        } else if (vp?.requestFullscreen) {
+          vp.requestFullscreen().catch(() => setIsCssLandscape((v) => !v));
+        }
       }
     };
     window.addEventListener('keydown', onKey);
@@ -467,6 +496,14 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
           style={cssRotateStyle}
           onMouseMove={wakeControls}
           onClick={activeSource && !playbackError ? wakeControls : undefined}
+          onDoubleClick={(e) => {
+            if (!activeSource || playbackError) return;
+            const rect = e.currentTarget.getBoundingClientRect();
+            const relX = (e.clientX - rect.left) / rect.width;
+            if (relX < 0.35) skipBy(-10);
+            else if (relX > 0.65) skipBy(10);
+            else void toggleFullscreen();
+          }}
           className={`fanta-fullscreen-viewport relative w-full bg-black overflow-hidden select-none ${
             isExpanded ? '' : 'aspect-video'
           }`}
@@ -722,10 +759,14 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
         </div>
 
         {/* Details, Source Switcher & Direct Actions */}
-        <div className="p-4 sm:p-5 space-y-4">
+        <div className="p-3.5 sm:p-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400 tabular-nums">
             <div className="flex flex-wrap items-center gap-2">
-              {item.quality && <span className="text-slate-200 font-medium">{item.quality}</span>}
+              {item.quality && (
+                <span className="text-slate-100 font-medium">
+                  {item.quality.replace(/\|/g, ' · ')}
+                </span>
+              )}
               {resolved?.size && <span>· {resolved.size}</span>}
               {!resolved?.size && item.views && <span>· {item.views}</span>}
               {item.language && <span>· {item.language}</span>}

@@ -3258,7 +3258,7 @@ async function startServer() {
 
     const cacheKey = parsed.toString();
     const cached = resolveMediaCache.get(cacheKey);
-    if (cached && Date.now() - cached.resolvedAt < RESOLVE_MEDIA_TTL_MS && req.query.force !== '1') {
+    if (cached && cached.ok && Date.now() - cached.resolvedAt < RESOLVE_MEDIA_TTL_MS && req.query.force !== '1') {
       res.json(cached);
       return;
     }
@@ -3275,11 +3275,77 @@ async function startServer() {
       return;
     }
 
+    // Helper: follow one redirect hop manually to capture the real MP4/MKV Location URL without hanging on LAN video IPs
+    const probeManualRedirect = async (probeUrl: string, refererOrigin: string): Promise<string | null> => {
+      const c = new AbortController();
+      const t = setTimeout(() => c.abort(), 5000);
+      try {
+        const r = await fetch(probeUrl, {
+          method: 'GET',
+          redirect: 'manual',
+          signal: c.signal,
+          headers: {
+            'User-Agent':
+              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+            Referer: `${refererOrigin}/`,
+          },
+        });
+        const loc = r.headers.get('location');
+        try {
+          await r.body?.cancel();
+        } catch {
+          // ignore
+        }
+        if (loc && r.status >= 300 && r.status < 400) {
+          const absLoc = normalizeMediaAbsUrl(loc, probeUrl);
+          if (absLoc) return absLoc;
+        }
+        return null;
+      } catch {
+        return null;
+      } finally {
+        clearTimeout(t);
+      }
+    };
+
+    // FAST PATH: Showtime BD movie pages serve their real direct MP4/MKV via 302 redirect on /movie/Download/<id>
+    const showtimeIdMatch =
+      /showtimebd\.com$/i.test(parsed.hostname) &&
+      parsed.pathname.match(/\/movie\/(?:SingleMovie|Download)\/(\d+)/i);
+    if (showtimeIdMatch) {
+      const movieId = showtimeIdMatch[1];
+      const showtimeDlUrl = `http://showtimebd.com/movie/Download/${movieId}`;
+      const redirected = await probeManualRedirect(showtimeDlUrl, parsed.origin);
+      if (redirected) {
+        const fmt = extractFormatFromUrl(redirected);
+        const kind: 'video' | 'hls' = fmt === 'M3U8' ? 'hls' : 'video';
+        const payload: ResolvedMediaPayload = {
+          ok: true,
+          pageUrl: cacheKey,
+          sources: [
+            {
+              url: redirected,
+              label: labelForMediaUrl(redirected, fmt),
+              format: fmt,
+              kind,
+              isBrowserFriendly: isBrowserFriendlyFormat(fmt),
+            },
+          ],
+          downloadUrl: redirected,
+          blockedEmbed: true,
+          resolvedAt: Date.now(),
+        };
+        resolveMediaCache.set(cacheKey, payload);
+        res.json(payload);
+        return;
+      }
+    }
+
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 8500);
     try {
       const resp = await fetch(parsed.toString(), {
-        redirect: 'follow',
+        redirect: 'manual',
         signal: controller.signal,
         headers: {
           'User-Agent':
@@ -3289,12 +3355,96 @@ async function startServer() {
         },
       });
 
+      // Handle 3xx redirect straight to a real video file (never hang connecting to private LAN storage!)
+      const locHeader = resp.headers.get('location');
+      if (locHeader && resp.status >= 300 && resp.status < 400) {
+        try {
+          await resp.body?.cancel();
+        } catch {
+          // ignore
+        }
+        const absRedirect = normalizeMediaAbsUrl(locHeader, parsed.toString());
+        if (absRedirect && MEDIA_FILE_EXT_RE.test(absRedirect)) {
+          const fmt = extractFormatFromUrl(absRedirect);
+          const payload: ResolvedMediaPayload = {
+            ok: true,
+            pageUrl: cacheKey,
+            sources: [
+              {
+                url: absRedirect,
+                label: labelForMediaUrl(absRedirect, fmt),
+                format: fmt,
+                kind: fmt === 'M3U8' ? 'hls' : 'video',
+                isBrowserFriendly: isBrowserFriendlyFormat(fmt),
+              },
+            ],
+            downloadUrl: absRedirect,
+            blockedEmbed: true,
+            resolvedAt: Date.now(),
+          };
+          resolveMediaCache.set(cacheKey, payload);
+          res.json(payload);
+          return;
+        }
+        // If redirected to another public HTML page on an allowed host, follow once
+        if (absRedirect && isAllowedCatalogPageHost(new URL(absRedirect).hostname)) {
+          const redirResp = await fetch(absRedirect, {
+            redirect: 'follow',
+            signal: controller.signal,
+            headers: {
+              'User-Agent':
+                'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+              Referer: `${parsed.origin}/`,
+            },
+          });
+          if (!redirResp.ok) {
+            res.json({
+              ok: false,
+              pageUrl: cacheKey,
+              sources: [],
+              downloadUrl: absRedirect,
+              note: 'Open directly in your browser to play or download.',
+              resolvedAt: Date.now(),
+            } satisfies ResolvedMediaPayload);
+            return;
+          }
+          // Replace response flow with followed HTML
+          const html2 = (await redirResp.text()).slice(0, 450_000);
+          const found = html2.match(/https?:\/\/[^"'\s<>]+\.(?:mp4|m4v|webm|mkv|m3u8|avi|mov)(\?[^"'\s<>]*)?/gi) || [];
+          const uniq = Array.from(new Set(found.filter(isSafeHttpUrl)));
+          if (uniq.length > 0) {
+            const firstFmt = extractFormatFromUrl(uniq[0]);
+            const payload: ResolvedMediaPayload = {
+              ok: true,
+              pageUrl: cacheKey,
+              sources: uniq.slice(0, 6).map((u) => {
+                const f = extractFormatFromUrl(u);
+                return {
+                  url: u,
+                  label: labelForMediaUrl(u, f),
+                  format: f,
+                  kind: f === 'M3U8' ? 'hls' : 'video',
+                  isBrowserFriendly: isBrowserFriendlyFormat(f),
+                };
+              }),
+              downloadUrl: uniq[0],
+              resolvedAt: Date.now(),
+            };
+            if (isBrowserFriendlyFormat(firstFmt) || uniq.length > 0) {
+              resolveMediaCache.set(cacheKey, payload);
+            }
+            res.json(payload);
+            return;
+          }
+        }
+      }
+
       const xfo = (resp.headers.get('x-frame-options') || '').toLowerCase();
       const csp = (resp.headers.get('content-security-policy') || '').toLowerCase();
       const blockedEmbed =
         xfo.includes('deny') || xfo.includes('sameorigin') || csp.includes('frame-ancestors');
 
-      // Handle server redirecting straight to a binary video stream
+      // Handle server returning a binary video stream directly
       const ctype = (resp.headers.get('content-type') || '').toLowerCase();
       if (ctype.startsWith('video/') || ctype.includes('mpegurl')) {
         const finalUrl = resp.url || cacheKey;

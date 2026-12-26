@@ -1169,13 +1169,13 @@ export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
           onClick={() => setActiveCard(null)}
         >
           <div
-            className="fanta-modal-enter w-full max-w-lg max-h-[88dvh] overflow-y-auto overscroll-contain rounded-t-2xl sm:rounded-2xl bg-[#141724] border border-white/15 shadow-2xl pb-safe"
+            className="fanta-modal-enter w-full max-w-lg max-h-[90dvh] flex flex-col overflow-hidden rounded-t-2xl sm:rounded-2xl bg-[#141724] border border-white/15 shadow-2xl pb-safe"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="sm:hidden flex justify-center pt-2 pb-1 bg-[#0B0E14]" aria-hidden="true">
+            <div className="sm:hidden flex justify-center pt-2 pb-1 bg-[#0B0E14] shrink-0" aria-hidden="true">
               <span className="w-10 h-1 rounded-full bg-white/25" />
             </div>
-            <div className="relative h-52 sm:h-64 bg-[#0B0E14] overflow-hidden">
+            <div className="relative h-44 sm:h-52 bg-[#0B0E14] overflow-hidden shrink-0">
               {isValidPosterSrc(activeCard.posterUrl) && (
                 <img
                   src={getPosterCandidates(activeCard.posterUrl)[0]}
@@ -1206,13 +1206,13 @@ export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
                   {activeCard.serverName} · {activeCard.category}
                   {activeCard.year ? ` · ${activeCard.year}` : ''}
                 </p>
-                <h3 className="font-display text-xl font-semibold text-white">
+                <h3 className="font-display text-lg sm:text-xl font-semibold text-white line-clamp-2">
                   {activeCard.title}
                 </h3>
               </div>
             </div>
 
-            <div className="p-5 sm:p-6 space-y-5">
+            <div className="p-4 sm:p-5 space-y-4 overflow-y-auto overscroll-contain">
               <p className="text-sm text-slate-300 leading-relaxed">{activeCard.subtitle}</p>
 
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-400 tabular-nums">
