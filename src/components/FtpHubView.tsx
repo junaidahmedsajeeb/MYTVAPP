@@ -3,6 +3,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { BdixSite, MediaCatalogItem, ReachabilityResult, SiteCategory } from '../types.ts';
 import { getHostnameLabel, isSafeHttpUrl } from '../utils/networkProbe.ts';
 import { ServerContentShowcase } from './ServerContentShowcase.tsx';
+import { TvDownloaderCodes } from './TvDownloaderCodes.tsx';
 
 interface FtpHubViewProps {
   sites: BdixSite[];
@@ -125,35 +126,35 @@ function getFeaturedCardTheme(site: BdixSite): {
   const name = site.name.toLowerCase();
   if (id === 'site-discovery' || name.includes('discovery')) {
     return {
-      surface: 'from-violet-600/28 via-[#18162C]/95 to-[#121420] border-violet-400/35 hover:border-violet-300/65',
+      surface: 'from-violet-500/16 via-[#141724] to-[#0F131C] border-white/12 hover:border-violet-400/45',
       accentText: 'text-violet-300',
       tag: 'Discovery FTP · DFlix',
     };
   }
   if (id === 'site-circleftp' || name.includes('circle')) {
     return {
-      surface: 'from-orange-500/26 via-[#231919]/95 to-[#121420] border-orange-400/35 hover:border-orange-300/65',
+      surface: 'from-orange-500/16 via-[#19161E] to-[#0F131C] border-white/12 hover:border-orange-400/45',
       accentText: 'text-orange-300',
       tag: 'Circle FTP Hub',
     };
   }
   if (id === 'site-showtime' || name.includes('showtime')) {
     return {
-      surface: 'from-rose-600/26 via-[#24161F]/95 to-[#121420] border-rose-400/35 hover:border-rose-300/65',
+      surface: 'from-rose-500/16 via-[#1B151E] to-[#0F131C] border-white/12 hover:border-rose-400/45',
       accentText: 'text-rose-300',
       tag: 'New Releases · HD',
     };
   }
   if (id === 'site-dhakaflix-1' || name.includes('dhakaflix')) {
     return {
-      surface: 'from-sky-500/25 via-[#131E2B]/95 to-[#121420] border-sky-400/35 hover:border-sky-300/65',
+      surface: 'from-sky-500/16 via-[#131A24] to-[#0F131C] border-white/12 hover:border-sky-400/45',
       accentText: 'text-sky-300',
       tag: 'DhakaFlix Archive',
     };
   }
   return {
-    surface: 'from-white/[0.11] via-[#171A26]/95 to-[#11151E] border-white/15 hover:border-[#F97316]/50',
-    accentText: 'text-[#FDBA74]',
+    surface: 'from-white/[0.06] via-[#141822] to-[#0F131C] border-white/10 hover:border-[#F97316]/45',
+    accentText: 'text-slate-300',
     tag: site.category,
   };
 }
@@ -619,6 +620,9 @@ export const FtpHubView: React.FC<FtpHubViewProps> = ({
           </div>
         )}
       </section>
+
+      {/* Real Firestick & Android TV Downloader Codes (2026) */}
+      <TvDownloaderCodes />
     </div>
   );
 };

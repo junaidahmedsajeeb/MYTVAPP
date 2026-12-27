@@ -148,10 +148,30 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
   const [isPortraitViewport, setIsPortraitViewport] = useState(() =>
     typeof window !== 'undefined' ? window.innerHeight > window.innerWidth : false
   );
-  const [relayReason, setRelayReason] = useState<string | null>(null);
   const [useNativeControls, setUseNativeControls] = useState(false);
   const [isScrolledMobile, setIsScrolledMobile] = useState(false);
   const wasPlayingBeforeSuspendRef = useRef(false);
+  const proxyOriginsRef = useRef<Set<string>>(
+    (() => {
+      const s = new Set<string>();
+      if (typeof window !== 'undefined') {
+        try {
+          const raw = window.sessionStorage.getItem('fanta-proxy-origins');
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            if (Array.isArray(parsed)) {
+              for (const item of parsed) {
+                if (typeof item === 'string' && item) s.add(item);
+              }
+            }
+          }
+        } catch {
+          // ignore storage errors
+        }
+      }
+      return s;
+    })()
+  );
 
   // Collapse inline metadata row on small phones while scrolling down so movies/channels get more room
   useEffect(() => {
@@ -192,12 +212,21 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
     }
   }, [isSuspended, isEmbed]);
   const safeActiveUrl = isSafeHttpUrl(activeUrl) ? activeUrl : '';
+  const activeOrigin = (() => {
+    if (!safeActiveUrl) return '';
+    try {
+      return new URL(safeActiveUrl).origin;
+    } catch {
+      return '';
+    }
+  })();
   const isHttpsPage = typeof window !== 'undefined' && window.location.protocol === 'https:';
-  // On HTTP origins (like http://172.10.10.30:3000), try DIRECT playback first (zero proxy latency!)
-  // and automatically fall back to /api/tv/proxy if CORS or network blocks it.
-  // On HTTPS origins, proxy plain HTTP streams immediately to avoid mixed-content blocks.
+  // On HTTP origins (like http://172.10.10.30:3000), try direct playback first
+  // and silently switch to /api/tv/proxy if CORS or network blocks it.
+  // Once an origin requires relay, remember it for the session so channel switches start instantly with zero stutter.
   const needsHttpsProxy = isHttpsPage && safeActiveUrl.startsWith('http://');
-  const shouldUseProxy = !isEmbed && Boolean(safeActiveUrl) && (usedProxy || needsHttpsProxy);
+  const originPrefersProxy = Boolean(activeOrigin) && proxyOriginsRef.current.has(activeOrigin);
+  const shouldUseProxy = !isEmbed && Boolean(safeActiveUrl) && (usedProxy || needsHttpsProxy || originPrefersProxy);
   const effectivePlayUrl = shouldUseProxy
     ? `/api/tv/proxy?url=${encodeURIComponent(safeActiveUrl)}`
     : safeActiveUrl;
@@ -237,7 +266,6 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
     setUsedBackup(false);
     setUsedProxy(false);
     setOverrideStreamUrl(null);
-    setRelayReason(null);
     setRetryNonce(0);
     setCurrentTime(0);
     setDuration(0);
@@ -312,7 +340,6 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
                 setUsedProxy(false);
                 setOverrideStreamUrl(data.url);
                 setErrorMsg(null);
-                showFeedbackRef.current(`Backup live: ${data.channelName || channel.name}`);
                 return;
               }
               setIsBuffering(false);
@@ -385,6 +412,7 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
       startedPlaying = true;
       setIsPlaying(true);
       setIsBuffering(false);
+      setSwipeFeedback(null);
       reportActualLatency();
       if (!snapshotSentRef.current.has(channel.id) && !snapshotTimerRef.current) {
         snapshotTimerRef.current = window.setTimeout(() => {
@@ -449,10 +477,19 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
         window.clearTimeout(stallTimerRef.current);
         stallTimerRef.current = null;
       }
-      if (!usedProxy && !needsHttpsProxy) {
-        setRelayReason(reason || 'Direct blocked (CORS/network)');
+      if (!shouldUseProxy && !needsHttpsProxy) {
+        if (activeOrigin) {
+          proxyOriginsRef.current.add(activeOrigin);
+          try {
+            window.sessionStorage.setItem(
+              'fanta-proxy-origins',
+              JSON.stringify(Array.from(proxyOriginsRef.current).slice(-24))
+            );
+          } catch {
+            // ignore storage errors
+          }
+        }
         setUsedProxy(true);
-        showFeedbackRef.current('Direct blocked — trying server relay');
         return;
       }
 
@@ -466,7 +503,6 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
         setErrorMsg(reason);
         onStreamErrorReportRef.current?.(safeActiveUrl);
         if (onAutoNextOfflineRef.current) {
-          showFeedbackRef.current('Offline — switching to next healthy channel');
           autoNextTimerRef.current = window.setTimeout(() => {
             onAutoNextOfflineRef.current?.(channel.id);
           }, 850);
@@ -498,9 +534,6 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
                 setUsedProxy(false);
                 setOverrideStreamUrl(data.url);
                 setErrorMsg(null);
-                showFeedbackRef.current(
-                  `Backup live: ${data.channelName || channel.name}`
-                );
                 return;
               }
               if (
@@ -512,7 +545,6 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
               ) {
                 setUsedBackup(true);
                 setUsedProxy(false);
-                showFeedbackRef.current('Switched to backup stream');
                 return;
               }
               finishOffline();
@@ -530,7 +562,6 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
             ) {
               setUsedBackup(true);
               setUsedProxy(false);
-              showFeedbackRef.current('Switched to backup stream');
               return;
             }
             finishOffline();
@@ -631,8 +662,8 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
               const httpCode = Number(data.response?.code || 0);
               const detail =
                 httpCode === 0
-                  ? 'CORS or network blocked direct stream.'
-                  : `Stream returned HTTP ${httpCode}.`;
+                  ? 'Stream is currently unavailable on this network.'
+                  : `Stream is currently unavailable (${httpCode}).`;
               handleFatalFailure(
                 detail,
                 httpCode === 0 || httpCode === 502 || httpCode === 504
@@ -689,6 +720,8 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
     usedProxy,
     retryNonce,
     needsHttpsProxy,
+    shouldUseProxy,
+    activeOrigin,
   ]);
 
   // Configure Media Session API for background playback & lockscreen controls on Android/iOS/Desktop
@@ -1243,6 +1276,7 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
             onPlaying={() => {
               setIsPlaying(true);
               setIsBuffering(false);
+              setSwipeFeedback(null);
             }}
             onTimeUpdate={(e) => {
               const v = e.currentTarget;
@@ -1262,7 +1296,6 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
               if (hlsRef.current || mpegtsRef.current) return;
               if (!usedBackup && channel.backupUrl && isSafeHttpUrl(channel.backupUrl)) {
                 setUsedBackup(true);
-                showFeedbackRef.current('Switched to backup stream');
               } else {
                 setIsBuffering(false);
                 setIsPlaying(false);
@@ -1303,30 +1336,18 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
             </div>
             <div className="text-center space-y-1 px-4">
               <p className="font-display text-sm sm:text-base font-semibold text-white tracking-tight">
-                CH {String(channel.number).padStart(2, '0')} · {channel.name}
+                {channel.name}
               </p>
-              <p className="text-[11px] font-medium text-[#FDBA74] tracking-wide uppercase">
-                {usedBackup
-                  ? 'Switching to backup feed'
-                  : shouldUseProxy
-                    ? needsHttpsProxy
-                      ? 'HTTPS relay active'
-                      : 'Direct blocked — trying relay'
-                    : 'Direct live connection'}
-              </p>
-              {shouldUseProxy && !needsHttpsProxy && relayReason && (
-                <p className="text-[11px] text-slate-400">{relayReason}</p>
-              )}
             </div>
-            <div className="w-44 h-0.5 rounded-full bg-white/10 overflow-hidden">
+            <div className="w-36 h-0.5 rounded-full bg-white/10 overflow-hidden">
               <div className="fanta-scan-sweep h-full w-1/2 rounded-full bg-gradient-to-r from-transparent via-[#F97316] to-transparent" />
             </div>
           </div>
         )}
 
-        {/* Swipe / action feedback toast */}
-        {swipeFeedback && (
-          <div className="pointer-events-none absolute top-4 left-1/2 -translate-x-1/2 px-3.5 py-1.5 rounded-lg bg-black/80 text-white text-xs font-medium border border-white/10">
+        {/* Action feedback toast — never shown while buffering or playing blocking text */}
+        {swipeFeedback && !isBuffering && (
+          <div className="pointer-events-none absolute top-4 left-1/2 -translate-x-1/2 px-3 py-1 rounded-lg bg-black/75 text-white text-xs font-medium border border-white/10 backdrop-blur-sm">
             {swipeFeedback}
           </div>
         )}

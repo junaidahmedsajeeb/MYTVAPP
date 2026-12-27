@@ -201,18 +201,17 @@ const ChannelThumb: React.FC<{
 
 function statusCopy(result?: ReachabilityResult): { label: string; colorClass: string } {
   if (!result || result.status === 'unknown' || result.status === 'checking') {
-    return { label: 'Checking', colorClass: 'text-slate-400' };
+    return { label: 'Live', colorClass: 'text-slate-400' };
   }
   if (result.status === 'working') {
-    const tag = result.healthyLongtime ? 'Healthy' : 'Online';
     return {
-      label: result.latencyMs ? `${tag} · ${result.latencyMs} ms` : tag,
+      label: 'Online',
       colorClass: result.healthyLongtime ? 'text-emerald-300' : 'text-emerald-400',
     };
   }
   if (result.status === 'slow') {
     return {
-      label: result.latencyMs ? `Delayed · ${result.latencyMs} ms` : 'Delayed',
+      label: 'Slow',
       colorClass: 'text-amber-400',
     };
   }

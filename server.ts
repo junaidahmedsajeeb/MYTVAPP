@@ -2934,10 +2934,103 @@ async function startServer() {
     return out;
   };
 
+  // Dedicated parser for Showtime BD category & NewMovie grids (60 real cards per page!)
+  const parseShowTimeCategoryGrid = (
+    html: string,
+    baseUrl: string,
+    site: BdixSite,
+    categoryOverride?: string,
+    sectionLabel?: string
+  ): LiveCatalogRecord[] => {
+    const out: LiveCatalogRecord[] = [];
+    const seen = new Set<string>();
+    const now = Date.now();
+    const decodeEnt = (s: string) =>
+      (s || '')
+        .replace(/&amp;/gi, '&')
+        .replace(/&quot;/gi, '"')
+        .replace(/&#39;|&#8217;|&#x27;/gi, "'")
+        .replace(/&nbsp;/gi, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+
+    const parts = html.split(/<div\s+class="single_movie/i).slice(1);
+    for (const part of parts) {
+      if (out.length >= 24) break;
+      const hrefM = part.match(/href=["']([^"']*\/SingleMovie\/\d+[^"']*)["']/i);
+      const imgM = part.match(/<img[^>]+(?:data-src|data-lazy-src|src)=["']([^"']+)["']/i);
+      const capM = part.match(/<figcaption>[\s\S]*?<a[^>]*>([\s\S]*?)<\/a>/i);
+      const ratingM = part.match(/<h5>[\s\S]*?(\d\.\d)/i);
+      const sizeM = part.match(/<h6>\s*([^<]+?)\s*<\/h6>/i);
+      const dlM = part.match(/class="movie-card-download"[^>]*href=["']([^"']+)["']/i);
+      if (!hrefM?.[1] || !imgM?.[1]) continue;
+
+      let absUrl = '';
+      let absPoster = '';
+      let dlUrl: string | undefined;
+      try {
+        absUrl = new URL(hrefM[1].trim(), baseUrl).toString();
+        absPoster = new URL(imgM[1].trim(), baseUrl).toString();
+        if (dlM?.[1]) dlUrl = new URL(dlM[1].trim(), baseUrl).toString();
+      } catch {
+        continue;
+      }
+      if (!isSafeHttpUrl(absUrl) || !isSafeHttpUrl(absPoster) || seen.has(absUrl)) continue;
+      const rawTitle = decodeEnt((capM?.[1] || '').replace(/<[^>]+>/g, ' '));
+      if (!rawTitle || rawTitle.length < 2) continue;
+
+      const year = extractYearTag(rawTitle) || '2026';
+      const qual = extractQualityTag(rawTitle) || 'HD';
+      const rating = ratingM?.[1]?.trim();
+      const size = sizeM?.[1]?.replace(/<[^>]+>/g, '').trim();
+      const cleanTitle =
+        rawTitle
+          .replace(/\(\d{4}\)/g, '')
+          .replace(/\b(4K|2160P|1080P|720P|WEB-?DL|WEBRIP|HDTC|CAMRIP|HDRIP|BLURAY|WEBHD)\b/gi, '')
+          .replace(/\s{2,}/g, ' ')
+          .trim() || rawTitle;
+      if (isGarbageCatalogItem(cleanTitle, absUrl, absPoster)) continue;
+
+      seen.add(absUrl);
+      const { firstSeenAt, isNew } = stampFirstSeen(absUrl, now - out.length * 1000);
+      const finalCategory = categoryOverride || guessMediaCategory(`${rawTitle} ${sectionLabel || ''}`);
+      out.push({
+        id: `live-${site.id}-${crypto.createHash('md5').update(absUrl).digest('hex').slice(0, 8)}`,
+        title: cleanTitle,
+        subtitle: [rating ? `IMDb ${rating}` : '', size || '', sectionLabel || 'Showtime BD'].filter(Boolean).join(' · '),
+        category: finalCategory,
+        siteId: site.id,
+        serverName: 'Showtime BD',
+        url: absUrl,
+        downloadUrl: dlUrl && isSafeHttpUrl(dlUrl) ? dlUrl : undefined,
+        posterUrl: toProxiedPosterUrl(absPoster),
+        year,
+        views: size,
+        quality: [qual, rating ? `★ ${rating}` : ''].filter(Boolean).join('|'),
+        language: /hindi|bollywood/i.test(`${rawTitle} ${sectionLabel || ''}`)
+          ? 'Hindi'
+          : /bangla/i.test(`${rawTitle} ${sectionLabel || ''}`)
+            ? 'Bangla'
+            : /tamil|telugu|south/i.test(`${rawTitle} ${sectionLabel || ''}`)
+              ? 'South / Dubbed'
+              : /english|hollywood/i.test(`${rawTitle} ${sectionLabel || ''}`)
+                ? 'English'
+                : 'HD Stream',
+        accentHex: finalCategory === 'Indian Movies' ? '#DC2626' : finalCategory === 'Web Series' ? '#8B5CF6' : '#F97316',
+        isLiveFetched: true,
+        isNew: sectionLabel === 'New Releases' || isNew,
+        firstSeenAt,
+      });
+    }
+    return out;
+  };
+
   const parsePosterHtmlCards = (html: string, baseUrl: string, site: BdixSite): LiveCatalogRecord[] => {
     if (isDirectoryIndexHtml(html)) return [];
     if (baseUrl.includes('showtimebd.com') && html.includes('single_movie')) {
-      return parseShowTimeSections(html, baseUrl, site);
+      return html.includes('class="h33"')
+        ? parseShowTimeSections(html, baseUrl, site)
+        : parseShowTimeCategoryGrid(html, baseUrl, site);
     }
     const out: LiveCatalogRecord[] = [];
     const seen = new Set<string>();
@@ -3359,30 +3452,96 @@ async function startServer() {
         };
         return rank(a) - rank(b);
       })
-      .slice(0, 16);
+      .slice(0, 18);
+
+    // Rich Showtime BD category map (all verified real live category URLs)
+    const showtimeCategoryTargets: Array<{ url: string; category?: string; label: string }> = [
+      { url: 'http://showtimebd.com/movie/today_upload', label: 'Today Upload' },
+      { url: 'http://showtimebd.com/movie/NewMovie', label: 'New Releases' },
+      { url: 'http://showtimebd.com', label: 'Featured' },
+      { url: 'http://showtimebd.com/movie/category_movie/1', category: 'English Movies', label: 'Hollywood' },
+      { url: 'http://showtimebd.com/movie/category_movie/3', category: 'Indian Movies', label: 'Bollywood' },
+      { url: 'http://showtimebd.com/movie/category_movie/6', category: 'South Indian', label: 'South Indian' },
+      { url: 'http://showtimebd.com/movie/category_movie/27', category: 'Bangla & Natok', label: 'Bangla' },
+      { url: 'http://showtimebd.com/movie/category_movie/5', category: 'Anime & Kids', label: 'Animation' },
+      { url: 'http://showtimebd.com/movie/hindi_dubbed', category: 'South Indian', label: 'Hindi Dubbed' },
+      { url: 'http://showtimebd.com/movie/SubCategoryMovie/7', category: 'Web Series', label: 'English Series' },
+      { url: 'http://showtimebd.com/movie/SubCategoryMovie/8', category: 'Web Series', label: 'Hindi Series' },
+      { url: 'http://showtimebd.com/movie/SubCategoryMovie/15', category: 'Web Series', label: 'Bangla Series' },
+    ];
 
     await Promise.all(
       targetSites.map(async (site) => {
         const isShowtime = site.id === 'site-showtime' || /showtimebd\.com/i.test(site.url);
         const isCircle = site.id === 'site-circleftp' || /circleftp\.net/i.test(site.url);
+        const isDiscovery = site.id === 'site-discovery' || /discoveryftp\.net/i.test(site.url);
         const isFtpbd = site.id === 'site-ftpbd' || /ftpbd\.net/i.test(site.url);
-        const extraUrls =
-          /discoveryftp\.net/i.test(site.url) || site.id === 'site-discovery'
-            ? ['https://movies.discoveryftp.net/m', 'http://movies.discoveryftp.net/m', 'https://dflix.discoveryftp.net']
-            : isShowtime
-              ? ['http://showtimebd.com/movie/today_upload', 'http://showtimebd.com']
-              : isCircle
-                ? ['http://hd.circleftp.net', 'http://main.circleftp.net', 'http://new.circleftp.net']
-                : isFtpbd
-                  ? ['http://new.ftpbd.net', 'https://www.ftpbd.net']
-                  : [];
+
+        // Fetch all real Showtime BD categories in gentle batches of 3 so the server never drops requests
+        if (isShowtime) {
+          for (let i = 0; i < showtimeCategoryTargets.length; i += 3) {
+            const batch = showtimeCategoryTargets.slice(i, i + 3);
+            await Promise.all(
+              batch.map(async (tgt) => {
+                const ctrl = new AbortController();
+                const timer = setTimeout(() => ctrl.abort(), 9500);
+                try {
+                  const resp = await fetch(tgt.url, {
+                    signal: ctrl.signal,
+                    headers: {
+                      'User-Agent':
+                        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+                      Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+                      'Accept-Language': 'en-US,en;q=0.9',
+                    },
+                  });
+                  if (!resp.ok) return;
+                  const html = (await resp.text()).slice(0, 450_000);
+                  if (isDirectoryIndexHtml(html) || /<title>\s*site maintenance|on maintenance/i.test(html)) return;
+                  let parsedCards: LiveCatalogRecord[] = [];
+                  if (tgt.url.includes('today_upload')) {
+                    parsedCards = parseShowTimeTodayUpload(html, resp.url || tgt.url, site);
+                  } else if (html.includes('class="h33"')) {
+                    parsedCards = parseShowTimeSections(html, resp.url || tgt.url, site);
+                  } else {
+                    parsedCards = parseShowTimeCategoryGrid(html, resp.url || tgt.url, site, tgt.category, tgt.label);
+                  }
+                  if (parsedCards.length > 0) pulled.push(...parsedCards);
+                } catch {
+                  // ignore transient category failure
+                } finally {
+                  clearTimeout(timer);
+                }
+              })
+            );
+          }
+          return;
+        }
+
+        const extraUrls = isDiscovery
+          ? [
+              'https://movies.discoveryftp.net/m',
+              'http://movies.discoveryftp.net/m',
+              'https://dflix.discoveryftp.net',
+              'https://dflix.discoveryftp.net/m',
+            ]
+          : isCircle
+            ? [
+                'http://hd.circleftp.net',
+                'http://main.circleftp.net',
+                'http://new.circleftp.net',
+                'http://circleftp.net:5000',
+              ]
+            : isFtpbd
+              ? ['http://new.ftpbd.net', 'http://media.ftpbd.net']
+              : [];
         const urlsToTry = Array.from(
           new Set(
             [...extraUrls, site.url, ...(site.backupUrls || [])].filter(
               (u) => isSafeHttpUrl(u) && !isIndexOnlyScrapeHost(u)
             )
           )
-        ).slice(0, 4);
+        ).slice(0, 6);
 
         for (const targetUrl of urlsToTry) {
           let parsed: URL;
@@ -3447,8 +3606,8 @@ async function startServer() {
               break;
             }
 
-            // Skip WP probe for Showtime BD since it has a dedicated section parser
-            if (!parsed.hostname.includes('showtimebd.com')) {
+            // Skip WP probe for Showtime BD (dedicated parser) and ftpbd.net (its WP blog feed serves spam posts)
+            if (!parsed.hostname.includes('showtimebd.com') && !parsed.hostname.includes('ftpbd.net')) {
               const wpController = new AbortController();
               const wpTimer = setTimeout(() => wpController.abort(), 2200);
               let wpFound = false;
@@ -3578,14 +3737,14 @@ async function startServer() {
       byServer.set(item.serverName, list);
     }
     const serverBuckets = Array.from(byServer.values()).map((list) =>
-      list.sort((a, b) => b.firstSeenAt - a.firstSeenAt).slice(0, 56)
+      list.sort((a, b) => b.firstSeenAt - a.firstSeenAt).slice(0, 140)
     );
     const sorted: LiveCatalogRecord[] = [];
     let round = 0;
-    while (sorted.length < 220) {
+    while (sorted.length < 360) {
       let pushed = false;
       for (const bucket of serverBuckets) {
-        if (round < bucket.length && sorted.length < 220) {
+        if (round < bucket.length && sorted.length < 360) {
           sorted.push(bucket[round]);
           pushed = true;
         }
@@ -3615,7 +3774,7 @@ async function startServer() {
           !i.downloadUrl &&
           /showtimebd\.com\/movie\/SingleMovie\/(\d+)/i.test(i.url)
       )
-      .slice(0, 36);
+      .slice(0, 64);
     if (missing.length === 0) return;
 
     let idx = 0;
@@ -3912,22 +4071,31 @@ async function startServer() {
     }
 
     let hiddenUnplayableCount = 0;
+    const allowBdixScrape = process.env.ALLOW_BDIX_SCRAPE === 'true';
     const playableItems = cleanOut.filter((item) => {
       if (!item.downloadUrl) return true;
       const check = playabilityCache.get(item.downloadUrl);
-      if (check && check.status === 'unplayable') {
+      if (!check || check.status !== 'unplayable') return true;
+      // Only permanently hide confirmed dead files (404 / 410 / HTML error page).
+      // When ALLOW_BDIX_SCRAPE is not enabled on cloud hosts, do NOT wipe out valid BDIX-LAN movie cards just because the cloud container timed out.
+      const isConfirmedDead =
+        check.reason === 'http_404' ||
+        check.reason === 'http_410' ||
+        check.reason === 'html_response';
+      if (isConfirmedDead || allowBdixScrape) {
         hiddenUnplayableCount += 1;
         return false;
       }
       return true;
     });
+    const finalItems = playableItems.length > 0 ? playableItems : cleanOut;
 
     res.setHeader('Cache-Control', 'no-store');
     res.json({
-      items: playableItems,
+      items: finalItems,
       syncing: false,
       playabilityChecked,
-      hiddenUnplayableCount,
+      hiddenUnplayableCount: playableItems.length > 0 ? hiddenUnplayableCount : 0,
       checkedAt: lastCatalogSyncAt ? new Date(lastCatalogSyncAt).toISOString() : new Date().toISOString(),
     });
   });

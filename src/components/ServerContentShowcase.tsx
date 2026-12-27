@@ -853,72 +853,66 @@ export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
     <section
       className={
         dashboardMode
-          ? 'relative rounded-3xl overflow-hidden bg-gradient-to-br from-[#302447]/72 via-[#191B30]/90 to-[#111521]/95 border border-white/[0.12] p-3.5 sm:p-5 lg:p-6 space-y-5 shadow-[0_24px_70px_-28px_rgba(0,0,0,0.92)]'
+          ? 'relative rounded-3xl overflow-hidden bg-[#0F131C]/95 border border-white/[0.08] p-3.5 sm:p-5 lg:p-6 space-y-5 shadow-[0_24px_60px_-30px_rgba(0,0,0,0.92)]'
           : 'space-y-5'
       }
     >
-      {/* Subtle Ambient Cinema Radial Glow behind glass shelves (Screenshot 3 feel) */}
-      {dashboardMode && (
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute -top-24 -left-16 w-80 h-80 rounded-full bg-violet-500/20 blur-3xl"
-        />
-      )}
-      {dashboardMode && (
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute top-1/3 -right-20 w-80 h-80 rounded-full bg-amber-400/10 blur-3xl"
-        />
-      )}
-
-      {/* Animated Featured Hero Spotlight (Compact & Cinematic) */}
+      {/* Full-bleed Cinematic Hero Banner */}
       {dashboardMode && activeHero && (
-        <div className="relative z-10 rounded-2xl sm:rounded-3xl overflow-hidden border border-white/15 bg-[#121322] min-h-[240px] sm:min-h-[290px] flex items-end shadow-xl">
+        <div className="relative z-10 rounded-2xl sm:rounded-3xl overflow-hidden border border-white/10 bg-[#0D1018] min-h-[260px] sm:min-h-[340px] flex items-end shadow-2xl">
           <img
             key={activeHero.id}
             src={activeHeroPoster}
             alt={activeHeroTitle}
             referrerPolicy="no-referrer"
-            className="fanta-hero-kenburns absolute inset-0 w-full h-full object-cover object-center opacity-50"
+            className="fanta-hero-kenburns absolute inset-0 w-full h-full object-cover object-center opacity-55"
           />
-          <div className="absolute inset-0 bg-gradient-to-r from-[#0E0D1B]/95 via-[#131225]/78 to-[#131225]/30" />
-          <div className="absolute inset-0 bg-gradient-to-t from-[#0E0D1B]/95 via-transparent to-transparent" />
+          <div className="absolute inset-0 bg-gradient-to-r from-[#090C12]/96 via-[#0B0F17]/78 to-[#0B0F17]/20" />
+          <div className="absolute inset-0 bg-gradient-to-t from-[#090C12] via-[#090C12]/25 to-transparent" />
 
-          <div className="relative z-10 w-full p-4 sm:p-7 flex flex-col sm:flex-row sm:items-end justify-between gap-4">
-            <div key={activeHero.id} className="fanta-hero-fade flex items-end gap-4 max-w-2xl">
+          <div className="relative z-10 w-full p-5 sm:p-8 flex flex-col sm:flex-row sm:items-end justify-between gap-5">
+            <div key={activeHero.id} className="fanta-hero-fade flex items-end gap-5 max-w-2xl">
               <img
                 src={activeHeroPoster}
                 alt={activeHeroTitle}
                 referrerPolicy="no-referrer"
-                className="hidden sm:block w-24 md:w-28 aspect-[2/3] rounded-xl object-cover border border-white/25 shadow-2xl shrink-0"
+                className="hidden sm:block w-28 md:w-32 aspect-[2/3] rounded-xl object-cover border border-white/20 shadow-2xl shrink-0"
               />
-              <div className="space-y-2 min-w-0">
+              <div className="space-y-2.5 min-w-0">
                 <div className="flex flex-wrap items-center gap-2 text-xs text-slate-200/90">
                   <span className="inline-flex items-center gap-1 font-semibold text-[#FDBA74]">
                     <Sparkles className="w-3.5 h-3.5" />
-                    Trending Now
+                    Featured
                   </span>
                   <span aria-hidden="true">·</span>
                   <span>{activeHero.category}</span>
                   {activeHero.year && (
                     <>
                       <span aria-hidden="true">·</span>
-                      <span className="text-lime-400 font-semibold tabular-nums">{activeHero.year}</span>
+                      <span className="text-emerald-400 font-semibold tabular-nums">{activeHero.year}</span>
                     </>
                   )}
-                  {activeHero.views && (
+                  {activeHero.quality && (
                     <>
                       <span aria-hidden="true">·</span>
-                      <span className="tabular-nums">{activeHero.views}</span>
+                      <span className="text-white/90 font-medium uppercase">
+                        {activeHero.quality.split('|')[0]}
+                      </span>
                     </>
                   )}
                 </div>
 
-                <h2 className="font-display text-2xl sm:text-3xl font-semibold text-white leading-tight [text-wrap:balance]">
+                <h2 className="font-display text-2xl sm:text-4xl font-semibold text-white leading-tight [text-wrap:balance]">
                   {activeHeroTitle}
                 </h2>
 
-                <div className="flex flex-wrap items-center gap-2 pt-1">
+                {activeHero.subtitle && (
+                  <p className="text-xs sm:text-sm text-slate-300/90 line-clamp-1">
+                    {activeHero.subtitle}
+                  </p>
+                )}
+
+                <div className="flex flex-wrap items-center gap-2.5 pt-1">
                   <button
                     type="button"
                     onClick={() =>
@@ -926,23 +920,17 @@ export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
                         ? onPlayDirect({ ...activeHero, title: activeHeroTitle })
                         : setActiveCard({ ...activeHero, title: activeHeroTitle })
                     }
-                    className="inline-flex items-center gap-2 h-10 px-5 rounded-xl bg-[#F97316] hover:bg-[#EA580C] text-xs font-semibold text-white shadow-lg active:scale-[0.98]"
+                    className="inline-flex items-center gap-2 h-10 px-6 rounded-xl bg-[#F97316] hover:bg-[#EA580C] text-xs sm:text-sm font-semibold text-white shadow-lg active:scale-[0.98] transition-colors"
                   >
                     <Play className="w-4 h-4 fill-current" />
-                    Play Now
+                    Play
                   </button>
                   <button
                     type="button"
-                    disabled={downloadingId === activeHero.id}
-                    onClick={() => void handleQuickDownload(activeHero)}
-                    className="inline-flex items-center gap-2 h-10 px-4 rounded-xl bg-white/14 hover:bg-white/24 border border-white/15 text-xs font-medium text-white transition-colors disabled:opacity-60"
+                    onClick={() => setActiveCard({ ...activeHero, title: activeHeroTitle })}
+                    className="inline-flex items-center gap-2 h-10 px-5 rounded-xl bg-white/12 hover:bg-white/22 border border-white/15 text-xs sm:text-sm font-medium text-white backdrop-blur-sm transition-colors"
                   >
-                    {downloadingId === activeHero.id ? (
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                    ) : (
-                      <Download className="w-4 h-4" />
-                    )}
-                    Download
+                    More Info
                   </button>
                 </div>
               </div>
@@ -954,7 +942,7 @@ export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
                   type="button"
                   onClick={() => setHeroIndex((i) => (i - 1 + heroItems.length) % heroItems.length)}
                   aria-label="Previous featured movie"
-                  className="w-9 h-9 rounded-full bg-white/12 hover:bg-white/22 text-white flex items-center justify-center"
+                  className="w-8 h-8 rounded-full bg-black/45 hover:bg-black/70 border border-white/15 text-white flex items-center justify-center transition-colors"
                 >
                   <ChevronLeft className="w-4 h-4" />
                 </button>
@@ -975,7 +963,7 @@ export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
                   type="button"
                   onClick={() => setHeroIndex((i) => (i + 1) % heroItems.length)}
                   aria-label="Next featured movie"
-                  className="w-9 h-9 rounded-full bg-white/12 hover:bg-white/22 text-white flex items-center justify-center"
+                  className="w-8 h-8 rounded-full bg-black/45 hover:bg-black/70 border border-white/15 text-white flex items-center justify-center transition-colors"
                 >
                   <ChevronRight className="w-4 h-4" />
                 </button>
