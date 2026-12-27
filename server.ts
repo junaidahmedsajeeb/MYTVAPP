@@ -1703,7 +1703,7 @@ async function startServer() {
       if (!tmp.startsWith(DATA_DIR + path.sep) || !CATALOG_CACHE_FILE.startsWith(DATA_DIR + path.sep)) return;
       fs.writeFileSync(
         tmp,
-        JSON.stringify({ firstSeen: firstSeenObj, items: lastLiveCatalog.slice(0, 360), syncedAt: lastCatalogSyncAt }),
+        JSON.stringify({ firstSeen: firstSeenObj, items: lastLiveCatalog.slice(0, 420), syncedAt: lastCatalogSyncAt }),
         'utf8'
       );
       fs.renameSync(tmp, CATALOG_CACHE_FILE);
@@ -3844,12 +3844,13 @@ async function startServer() {
 
                 let directVideoUrl: string | undefined;
                 let folderPosterUrl: string | undefined;
+                let firstSeasonUrl: string | undefined;
                 if (folderHtml) {
                   const innerRe = /href=["']([^"'?#]+)["']/gi;
                   let fm: RegExpExecArray | null;
                   while ((fm = innerRe.exec(folderHtml)) !== null) {
                     const fRaw = fm[1].trim();
-                    if (!fRaw || fRaw.startsWith('/_h5ai')) continue;
+                    if (!fRaw || fRaw.startsWith('/_h5ai') || fRaw === '../' || fRaw === '..') continue;
                     try {
                       const fAbs = new URL(fRaw, folderUrl).toString();
                       if (!directVideoUrl && /\.(mp4|mkv|webm|m4v|avi)(\?|$)/i.test(fAbs)) {
@@ -3859,9 +3860,34 @@ async function startServer() {
                         /(poster|cover|folder|thumb).*\.(jpe?g|png|webp)$/i.test(fAbs)
                       ) {
                         folderPosterUrl = fAbs;
+                      } else if (
+                        !firstSeasonUrl &&
+                        tgt.isSeries &&
+                        fAbs.startsWith(folderUrl) &&
+                        fAbs !== folderUrl &&
+                        /season[-_% ]*0?1\/?$/i.test(fAbs)
+                      ) {
+                        firstSeasonUrl = fAbs.endsWith('/') ? fAbs : `${fAbs}/`;
                       }
                     } catch {
                       // ignore
+                    }
+                  }
+                }
+
+                // For TV/Anime series folders without root episodes, peek 1 level into Season 1 so Play launches Episode 1 directly (zero loops)
+                if (!directVideoUrl && firstSeasonUrl) {
+                  const seasonHtml = await fetchTextSafe(firstSeasonUrl, 5000, 0);
+                  if (seasonHtml) {
+                    const epRe = /href=["']([^"'?#]+\.(?:mp4|mkv|webm|m4v|avi))["']/gi;
+                    const em = epRe.exec(seasonHtml);
+                    if (em?.[1]) {
+                      try {
+                        const epAbs = new URL(em[1].trim(), firstSeasonUrl).toString();
+                        if (isSafeHttpUrl(epAbs)) directVideoUrl = epAbs;
+                      } catch {
+                        // ignore
+                      }
                     }
                   }
                 }
@@ -3956,14 +3982,20 @@ async function startServer() {
         byServer.set(item.serverName, list);
       }
       const serverBuckets = Array.from(byServer.values()).map((list) =>
-        list.sort((a, b) => b.firstSeenAt - a.firstSeenAt).slice(0, 140)
+        list
+          .sort((a, b) => {
+            const pDiff = Number(Boolean(b.playableDirect)) - Number(Boolean(a.playableDirect));
+            if (pDiff !== 0) return pDiff;
+            return b.firstSeenAt - a.firstSeenAt;
+          })
+          .slice(0, 200)
       );
       const sorted: LiveCatalogRecord[] = [];
       let round = 0;
-      while (sorted.length < 360) {
+      while (sorted.length < 420) {
         let pushed = false;
         for (const bucket of serverBuckets) {
-          if (round < bucket.length && sorted.length < 360) {
+          if (round < bucket.length && sorted.length < 420) {
             sorted.push(bucket[round]);
             pushed = true;
           }
@@ -4079,17 +4111,18 @@ async function startServer() {
 
         // Real multi-category h5ai / Apache FTP directory crawler (FTPBD server2/3/5 + DhakaFlix + LAN peers)
         const ftpbdDirectoryTargets: Array<{ url: string; category: string; label: string; isSeries?: boolean; maxItems: number }> = [
-          { url: 'http://server2.ftpbd.net/FILE--SERVER/FTP-2/English-Movies/2026/', category: 'English Movies', label: 'Hollywood 2026', maxItems: 18 },
-          { url: 'http://server2.ftpbd.net/FILE--SERVER/FTP-2/English-Movies/2025/', category: 'English Movies', label: 'Hollywood 2025', maxItems: 12 },
-          { url: 'http://server2.ftpbd.net/FILE--SERVER/FTP-2/English-Movies/English-Movies-4K/%282025%29/', category: 'English Movies', label: 'Hollywood 4K', maxItems: 10 },
-          { url: 'http://server3.ftpbd.net/FTP-3/South-Indian-Movies/2026/', category: 'South Indian', label: 'South 2026', maxItems: 14 },
-          { url: 'http://server3.ftpbd.net/FTP-3/Bangla-Collection/BANGLA/Kolkata-Bangla-Movies/%282026%29/', category: 'Bangla & Natok', label: 'Bangla 2026', maxItems: 12 },
+          { url: 'http://server2.ftpbd.net/FILE--SERVER/FTP-2/English-Movies/2026/', category: 'English Movies', label: 'Hollywood 2026', maxItems: 22 },
+          { url: 'http://server2.ftpbd.net/FILE--SERVER/FTP-2/English-Movies/2025/', category: 'English Movies', label: 'Hollywood 2025', maxItems: 14 },
+          { url: 'http://server2.ftpbd.net/FILE--SERVER/FTP-2/English-Movies/English-Movies-4K/%282025%29/', category: 'English Movies', label: 'Hollywood 4K', maxItems: 12 },
+          { url: 'http://server3.ftpbd.net/FTP-3/South-Indian-Movies/2026/', category: 'South Indian', label: 'South 2026', maxItems: 16 },
+          { url: 'http://server3.ftpbd.net/FTP-3/Bangla-Collection/BANGLA/Kolkata-Bangla-Movies/%282026%29/', category: 'Bangla & Natok', label: 'Bangla 2026', maxItems: 14 },
           { url: 'http://server3.ftpbd.net/FTP-3/Bangla-Collection/BANGLA/Kolkata-Bangla-Movies/%282025%29/', category: 'Bangla & Natok', label: 'Bangla 2025', maxItems: 10 },
-          { url: 'http://server3.ftpbd.net/FTP-3/Bangla-Collection/BANGLA/Web-Series/', category: 'Web Series', label: 'Bangla Series', isSeries: true, maxItems: 12 },
-          { url: 'http://server3.ftpbd.net/FTP-3/Hindi-Movies/2026/', category: 'Indian Movies', label: 'Bollywood 2026', maxItems: 14 },
-          { url: 'http://server5.ftpbd.net/FILE--SERVER/FTP-5/Animation-Movies/%282026%29/', category: 'Anime & Kids', label: 'Animation 2026', maxItems: 12 },
+          { url: 'http://server3.ftpbd.net/FTP-3/Bangla-Collection/BANGLA/Web-Series/', category: 'Web Series', label: 'Bangla Series', isSeries: true, maxItems: 16 },
+          { url: 'http://server3.ftpbd.net/FTP-3/Hindi-TV-Series/', category: 'Web Series', label: 'Hindi Series', isSeries: true, maxItems: 14 },
+          { url: 'http://server3.ftpbd.net/FTP-3/Hindi-Movies/2026/', category: 'Indian Movies', label: 'Bollywood 2026', maxItems: 18 },
+          { url: 'http://server5.ftpbd.net/FILE--SERVER/FTP-5/Animation-Movies/%282026%29/', category: 'Anime & Kids', label: 'Animation 2026', maxItems: 14 },
           { url: 'http://server5.ftpbd.net/FILE--SERVER/FTP-5/Animation-Movies/%282025%29/', category: 'Anime & Kids', label: 'Animation 2025', maxItems: 10 },
-          { url: 'http://server5.ftpbd.net/FILE--SERVER/FTP-5/Anime-Cartoon-TV-Series/', category: 'Anime & Kids', label: 'Anime Series', isSeries: true, maxItems: 14 },
+          { url: 'http://server5.ftpbd.net/FILE--SERVER/FTP-5/Anime-Cartoon-TV-Series/', category: 'Anime & Kids', label: 'Anime Series', isSeries: true, maxItems: 18 },
         ];
 
         const extraUrls = isDiscovery

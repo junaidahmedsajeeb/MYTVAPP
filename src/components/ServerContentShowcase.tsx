@@ -651,8 +651,14 @@ export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
     if (!dashboardMode) return [];
     const verified = realItems.filter((i) => loadedIds.has(i.id));
     const pool = verified.length >= 3 ? verified : realItems;
-    const fresh = pool.filter((i) => i.isNew);
-    return (fresh.length > 0 ? fresh : pool).slice(0, 6);
+    const sorted = [...pool].sort((a, b) => {
+      const pDiff = Number(Boolean(b.playableDirect)) - Number(Boolean(a.playableDirect));
+      if (pDiff !== 0) return pDiff;
+      const newDiff = Number(Boolean(b.isNew)) - Number(Boolean(a.isNew));
+      if (newDiff !== 0) return newDiff;
+      return (b.firstSeenAt || 0) - (a.firstSeenAt || 0);
+    });
+    return sorted.slice(0, 6);
   }, [dashboardMode, realItems, loadedIds]);
 
   useEffect(() => {
@@ -696,23 +702,24 @@ export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
       items: MediaCatalogItem[];
     }[] = [];
 
-    // Dedicated featured slide box for New Releases from Showtime BD when present
-    const showtimeNewItems = serverFiltered
-      .filter((i) => /showtime/i.test(i.serverName))
+    // Featured multi-server row prioritizing instant direct-playable releases (no redirect loops)
+    const latestInstant = [...serverFiltered]
       .sort((a, b) => {
+        const pDiff = Number(Boolean(b.playableDirect)) - Number(Boolean(a.playableDirect));
+        if (pDiff !== 0) return pDiff;
         const newDiff = Number(Boolean(b.isNew)) - Number(Boolean(a.isNew));
         if (newDiff !== 0) return newDiff;
         return (b.firstSeenAt || 0) - (a.firstSeenAt || 0);
       })
-      .slice(0, 20);
+      .slice(0, 24);
 
-    if (showtimeNewItems.length >= 3 && (selectedServer === 'All' || /showtime/i.test(selectedServer))) {
+    if (latestInstant.length >= 3) {
       rows.push({
         key: 'showtime-new',
-        chip: 'Showtime New',
-        title: 'New Releases · Showtime BD',
+        chip: 'Latest HD',
+        title: selectedServer === 'All' ? 'Latest Movies & Series' : `Latest · ${selectedServer}`,
         category: 'ShowtimeNew',
-        items: showtimeNewItems,
+        items: latestInstant,
       });
     }
 
@@ -721,6 +728,8 @@ export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
       if (shelf.category === 'Trending') {
         items = [...serverFiltered]
           .sort((a, b) => {
+            const pDiff = Number(Boolean(b.playableDirect)) - Number(Boolean(a.playableDirect));
+            if (pDiff !== 0) return pDiff;
             const aLoaded = loadedIds.has(a.id) ? 1 : 0;
             const bLoaded = loadedIds.has(b.id) ? 1 : 0;
             if (aLoaded !== bLoaded) return bLoaded - aLoaded;
@@ -728,7 +737,7 @@ export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
             if (newDiff !== 0) return newDiff;
             return (b.firstSeenAt || 0) - (a.firstSeenAt || 0);
           })
-          .slice(0, 20);
+          .slice(0, 24);
       } else if (shelf.category === 'Sports') {
         items = serverFiltered.filter((i) => i.category === 'Sports' || i.category === 'Live TV');
       } else {
@@ -899,6 +908,12 @@ export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
                       <span className="text-white/90 font-medium uppercase">
                         {activeHero.quality.split('|')[0]}
                       </span>
+                    </>
+                  )}
+                  {activeHero.playableDirect && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="text-emerald-300 font-medium">Direct Play</span>
                     </>
                   )}
                 </div>
