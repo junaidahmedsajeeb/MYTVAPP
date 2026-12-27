@@ -3,7 +3,6 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { BdixSite, MediaCatalogItem, ReachabilityResult, SiteCategory } from '../types.ts';
 import { getHostnameLabel, isSafeHttpUrl } from '../utils/networkProbe.ts';
 import { ServerContentShowcase } from './ServerContentShowcase.tsx';
-import { TvDownloaderCodes } from './TvDownloaderCodes.tsx';
 
 interface FtpHubViewProps {
   sites: BdixSite[];
@@ -620,9 +619,6 @@ export const FtpHubView: React.FC<FtpHubViewProps> = ({
           </div>
         )}
       </section>
-
-      {/* Real Firestick & Android TV Downloader Codes (2026) */}
-      <TvDownloaderCodes />
     </div>
   );
 };
