@@ -1587,6 +1587,7 @@ async function startServer() {
     if (site.id === 'site-showtime' || /showtimebd\.com/i.test(site.url)) return 'Showtime BD';
     if (site.id === 'site-discovery' || /discoveryftp\.net/i.test(site.url)) return 'Discovery FTP';
     if (site.id === 'site-circleftp' || /circleftp\.net/i.test(site.url)) return 'Circle FTP';
+    if (site.id === 'site-ftpbd' || /ftpbd\.net/i.test(site.url)) return 'FTPBD';
     if (site.id === 'site-dhakaflix-1' || /172\.16\.50\./.test(site.url)) return 'DhakaFlix';
     return site.name;
   };
@@ -1702,7 +1703,7 @@ async function startServer() {
       if (!tmp.startsWith(DATA_DIR + path.sep) || !CATALOG_CACHE_FILE.startsWith(DATA_DIR + path.sep)) return;
       fs.writeFileSync(
         tmp,
-        JSON.stringify({ firstSeen: firstSeenObj, items: lastLiveCatalog.slice(0, 120), syncedAt: lastCatalogSyncAt }),
+        JSON.stringify({ firstSeen: firstSeenObj, items: lastLiveCatalog.slice(0, 360), syncedAt: lastCatalogSyncAt }),
         'utf8'
       );
       fs.renameSync(tmp, CATALOG_CACHE_FILE);
@@ -1750,7 +1751,12 @@ async function startServer() {
   // Helper: allowlist poster proxy hosts strictly from registered db.sites (+ Blogger CDNs)
   const isAllowedPosterHost = (hostname: string): boolean => {
     const h = hostname.toLowerCase().replace(/^www\./, '');
-    if (h.endsWith('googleusercontent.com') || h.endsWith('blogspot.com') || h.endsWith('tmdb.org')) {
+    if (
+      h.endsWith('googleusercontent.com') ||
+      h.endsWith('blogspot.com') ||
+      h.endsWith('tmdb.org') ||
+      h === 'images.metahub.space'
+    ) {
       return true;
     }
     for (const site of db.sites) {
@@ -2026,6 +2032,212 @@ async function startServer() {
     }
   });
 
+  // Zero-buffer HD Live TV proxy acceleration:
+  // - 1.8s HLS manifest micro-cache (coalesces burst requests & channel previews)
+  // - 28s LRU RAM segment cache (80 MB cap, max 4 MB per segment) with in-flight deduplication
+  // - Background lookahead prefetch of latest 2 segments right after serving any .m3u8 playlist
+  interface CachedTvManifest {
+    body: string;
+    ts: number;
+  }
+  interface CachedTvSegment {
+    buf: Buffer;
+    ctype: string;
+    ts: number;
+  }
+  const TV_MANIFEST_TTL_MS = 1800;
+  const TV_MANIFEST_MAX = 64;
+  const TV_SEGMENT_TTL_MS = 28_000;
+  const TV_SEGMENT_MAX_ITEM_BYTES = 4 * 1024 * 1024;
+  const TV_SEGMENT_MAX_TOTAL_BYTES = 80 * 1024 * 1024;
+  const tvManifestCache = new Map<string, CachedTvManifest>();
+  const tvSegmentCache = new Map<string, CachedTvSegment>();
+  const tvSegmentInFlight = new Map<string, Promise<CachedTvSegment | null>>();
+  let tvSegmentTotalBytes = 0;
+
+  const setTvManifestCache = (key: string, body: string) => {
+    if (tvManifestCache.has(key)) tvManifestCache.delete(key);
+    tvManifestCache.set(key, { body, ts: Date.now() });
+    while (tvManifestCache.size > TV_MANIFEST_MAX) {
+      const oldest = tvManifestCache.keys().next().value;
+      if (oldest) tvManifestCache.delete(oldest);
+      else break;
+    }
+  };
+
+  const setTvSegmentCache = (key: string, buf: Buffer, ctype: string) => {
+    if (buf.byteLength === 0 || buf.byteLength > TV_SEGMENT_MAX_ITEM_BYTES) return;
+    const prev = tvSegmentCache.get(key);
+    if (prev) {
+      tvSegmentTotalBytes -= prev.buf.byteLength;
+      tvSegmentCache.delete(key);
+    }
+    tvSegmentCache.set(key, { buf, ctype, ts: Date.now() });
+    tvSegmentTotalBytes += buf.byteLength;
+    while (tvSegmentTotalBytes > TV_SEGMENT_MAX_TOTAL_BYTES || tvSegmentCache.size > 160) {
+      const oldestKey = tvSegmentCache.keys().next().value;
+      if (!oldestKey) break;
+      const oldestVal = tvSegmentCache.get(oldestKey);
+      if (oldestVal) tvSegmentTotalBytes -= oldestVal.buf.byteLength;
+      tvSegmentCache.delete(oldestKey);
+    }
+  };
+
+  const fetchAndCacheTvSegment = (absUrl: string): Promise<CachedTvSegment | null> => {
+    const existing = tvSegmentCache.get(absUrl);
+    if (existing && Date.now() - existing.ts < TV_SEGMENT_TTL_MS) {
+      return Promise.resolve(existing);
+    }
+    const inflight = tvSegmentInFlight.get(absUrl);
+    if (inflight) return inflight;
+
+    let parsed: URL;
+    try {
+      parsed = new URL(absUrl);
+    } catch {
+      return Promise.resolve(null);
+    }
+    if (!isSafeHttpUrl(absUrl) || !isAllowedStreamHost(parsed.hostname)) {
+      return Promise.resolve(null);
+    }
+    const allowBdix = process.env.ALLOW_BDIX_SCRAPE === 'true';
+    const isLearned = learnedStreamHosts.has(parsed.hostname.toLowerCase().replace(/^www\./, ''));
+    if (!allowBdix && !isLearned && isPrivateOrLocalHostname(parsed.hostname)) {
+      return Promise.resolve(null);
+    }
+
+    const promise = (async (): Promise<CachedTvSegment | null> => {
+      const ctrl = new AbortController();
+      const t = setTimeout(() => ctrl.abort(), 9000);
+      try {
+        const up = await fetch(parsed.toString(), {
+          redirect: 'follow',
+          signal: ctrl.signal,
+          headers: buildStreamHeaders(parsed),
+        });
+        if (!up.ok) return null;
+        if (up.url) learnStreamHost(up.url);
+        const ctypeRaw = (up.headers.get('content-type') || '').toLowerCase();
+        const lowerPath = parsed.pathname.toLowerCase();
+        const ctype =
+          ctypeRaw && ctypeRaw !== 'application/octet-stream'
+            ? ctypeRaw
+            : lowerPath.endsWith('.ts')
+              ? 'video/mp2t'
+              : lowerPath.endsWith('.m4s') || lowerPath.endsWith('.mp4')
+                ? 'video/mp4'
+                : 'video/mp2t';
+        const cl = Number(up.headers.get('content-length') || 0);
+        if (cl > TV_SEGMENT_MAX_ITEM_BYTES) return null;
+        const arr = await up.arrayBuffer();
+        const buf = Buffer.from(arr);
+        if (buf.byteLength === 0 || buf.byteLength > TV_SEGMENT_MAX_ITEM_BYTES) return null;
+        setTvSegmentCache(absUrl, buf, ctype);
+        return { buf, ctype, ts: Date.now() };
+      } catch {
+        return null;
+      } finally {
+        clearTimeout(t);
+        tvSegmentInFlight.delete(absUrl);
+      }
+    })();
+
+    tvSegmentInFlight.set(absUrl, promise);
+    return promise;
+  };
+
+  const rewriteAndCacheHlsPlaylist = (text: string, finalBase: string, cacheKey: string): string => {
+    const segUrls: string[] = [];
+    const rewritten = text
+      .split(/\r?\n/)
+      .map((line) => {
+        const trimmed = line.trim();
+        if (!trimmed) return line;
+        if (trimmed.startsWith('#')) {
+          return line.replace(/URI="([^"]+)"/gi, (_m, uri: string) => {
+            try {
+              const abs = new URL(uri, finalBase).toString();
+              if (!isSafeHttpUrl(abs)) return `URI="${uri}"`;
+              learnStreamHost(abs);
+              return `URI="/api/tv/proxy?url=${encodeURIComponent(abs)}"`;
+            } catch {
+              return `URI="${uri}"`;
+            }
+          });
+        }
+        try {
+          const abs = new URL(trimmed, finalBase).toString();
+          if (!isSafeHttpUrl(abs)) return line;
+          learnStreamHost(abs);
+          if (/\.(ts|m4s|mp4|aac)(\?|$)/i.test(abs)) segUrls.push(abs);
+          return `/api/tv/proxy?url=${encodeURIComponent(abs)}`;
+        } catch {
+          return line;
+        }
+      })
+      .join('\n');
+
+    setTvManifestCache(cacheKey, rewritten);
+    // Lookahead prefetch latest 2 media segments silently into RAM for <2ms delivery
+    if (segUrls.length > 0) {
+      for (const seg of segUrls.slice(-2)) {
+        void fetchAndCacheTvSegment(seg);
+      }
+    }
+    return rewritten;
+  };
+
+  // Pre-warm a channel's playlist + latest segments in RAM (used silently for instant zero-lag channel switches)
+  app.get('/api/tv/warmup', async (req, res) => {
+    const rawUrl = normalizeStreamUrl(typeof req.query.url === 'string' ? req.query.url.trim() : '');
+    if (!rawUrl || !isSafeHttpUrl(rawUrl)) {
+      res.status(400).json({ ok: false });
+      return;
+    }
+    let parsed: URL;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      res.status(400).json({ ok: false });
+      return;
+    }
+    if (!isAllowedStreamHost(parsed.hostname)) {
+      res.status(403).json({ ok: false });
+      return;
+    }
+    const allowBdixScrape = process.env.ALLOW_BDIX_SCRAPE === 'true';
+    const isLearnedHost = learnedStreamHosts.has(parsed.hostname.toLowerCase().replace(/^www\./, ''));
+    if (!allowBdixScrape && !isLearnedHost && isPrivateOrLocalHostname(parsed.hostname)) {
+      res.status(403).json({ ok: false });
+      return;
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ ok: true });
+    // Run async warm-up after returning immediately
+    void (async () => {
+      const ctrl = new AbortController();
+      const t = setTimeout(() => ctrl.abort(), 6000);
+      try {
+        const up = await fetch(parsed.toString(), {
+          redirect: 'follow',
+          signal: ctrl.signal,
+          headers: buildStreamHeaders(parsed),
+        });
+        if (!up.ok) return;
+        const ctype = (up.headers.get('content-type') || '').toLowerCase();
+        if (!ctype.includes('mpegurl') && !parsed.pathname.toLowerCase().endsWith('.m3u8')) return;
+        const text = await up.text();
+        if (text.includes('#EXTM3U')) {
+          rewriteAndCacheHlsPlaylist(text, up.url || parsed.toString(), parsed.toString());
+        }
+      } catch {
+        // ignore warmup failure
+      } finally {
+        clearTimeout(t);
+      }
+    })();
+  });
+
   // High-speed CORS-free HLS / MPEG-TS proxy for Flussonic & registered TV streams.
   // Uses res.on('close') (NOT req.on('close')) so Node 22 never aborts GET streams early.
   app.get('/api/tv/proxy', async (req, res) => {
@@ -2053,6 +2265,48 @@ async function startServer() {
       return;
     }
 
+    const normalizedKey = parsed.toString();
+    const lowerPath = parsed.pathname.toLowerCase();
+    const hasRange = Boolean(req.headers.range);
+
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Expose-Headers', 'Content-Length, Content-Range');
+    res.setHeader('X-Accel-Buffering', 'no');
+
+    // Fast path 1: Serve fresh cached HLS playlist straight from RAM (<1ms)
+    if (!hasRange && lowerPath.endsWith('.m3u8')) {
+      const hit = tvManifestCache.get(normalizedKey);
+      if (hit && Date.now() - hit.ts < TV_MANIFEST_TTL_MS) {
+        res.setHeader('Cache-Control', 'no-store');
+        res.setHeader('Content-Type', 'application/vnd.apple.mpegurl; charset=utf-8');
+        res.status(200).send(hit.body);
+        return;
+      }
+    }
+
+    // Fast path 2: Serve prefetched/cached HLS media segment straight from RAM (<2ms)
+    if (!hasRange && /\.(ts|m4s|aac)$/i.test(lowerPath)) {
+      const segHit = tvSegmentCache.get(normalizedKey);
+      if (segHit && Date.now() - segHit.ts < TV_SEGMENT_TTL_MS) {
+        res.setHeader('Cache-Control', 'public, max-age=20');
+        res.setHeader('Content-Type', segHit.ctype);
+        res.setHeader('Content-Length', String(segHit.buf.byteLength));
+        res.status(200).send(segHit.buf);
+        return;
+      }
+      const inFlight = tvSegmentInFlight.get(normalizedKey);
+      if (inFlight) {
+        const awaited = await inFlight;
+        if (awaited) {
+          res.setHeader('Cache-Control', 'public, max-age=20');
+          res.setHeader('Content-Type', awaited.ctype);
+          res.setHeader('Content-Length', String(awaited.buf.byteLength));
+          res.status(200).send(awaited.buf);
+          return;
+        }
+      }
+    }
+
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 10000);
     // CRITICAL: Listen on `res` close (client disconnect), NOT `req` close (request body EOF in Node 18+/22)!
@@ -2061,7 +2315,7 @@ async function startServer() {
     });
 
     try {
-      const upstream = await fetch(parsed.toString(), {
+      const upstream = await fetch(normalizedKey, {
         redirect: 'follow',
         signal: controller.signal,
         headers: buildStreamHeaders(
@@ -2076,20 +2330,14 @@ async function startServer() {
         return;
       }
 
-      const finalBase = upstream.url || parsed.toString();
+      const finalBase = upstream.url || normalizedKey;
       if (upstream.url) learnStreamHost(upstream.url);
 
       const ctype = (upstream.headers.get('content-type') || '').toLowerCase();
-      const lowerPath = parsed.pathname.toLowerCase();
       const isPlaylist =
         ctype.includes('mpegurl') ||
         ctype.includes('x-mpegurl') ||
         lowerPath.endsWith('.m3u8');
-
-      res.setHeader('Access-Control-Allow-Origin', '*');
-      res.setHeader('Access-Control-Expose-Headers', 'Content-Length, Content-Range');
-      res.setHeader('Cache-Control', 'no-store');
-      res.setHeader('X-Accel-Buffering', 'no');
 
       if (isPlaylist) {
         const text = await upstream.text();
@@ -2097,33 +2345,8 @@ async function startServer() {
           res.status(502).send('Invalid HLS playlist');
           return;
         }
-        const rewritten = text
-          .split(/\r?\n/)
-          .map((line) => {
-            const trimmed = line.trim();
-            if (!trimmed) return line;
-            if (trimmed.startsWith('#')) {
-              return line.replace(/URI="([^"]+)"/gi, (_m, uri: string) => {
-                try {
-                  const abs = new URL(uri, finalBase).toString();
-                  if (!isSafeHttpUrl(abs)) return `URI="${uri}"`;
-                  learnStreamHost(abs);
-                  return `URI="/api/tv/proxy?url=${encodeURIComponent(abs)}"`;
-                } catch {
-                  return `URI="${uri}"`;
-                }
-              });
-            }
-            try {
-              const abs = new URL(trimmed, finalBase).toString();
-              if (!isSafeHttpUrl(abs)) return line;
-              learnStreamHost(abs);
-              return `/api/tv/proxy?url=${encodeURIComponent(abs)}`;
-            } catch {
-              return line;
-            }
-          })
-          .join('\n');
+        const rewritten = rewriteAndCacheHlsPlaylist(text, finalBase, normalizedKey);
+        res.setHeader('Cache-Control', 'no-store');
         res.setHeader('Content-Type', 'application/vnd.apple.mpegurl; charset=utf-8');
         res.status(200).send(rewritten);
         return;
@@ -2138,6 +2361,7 @@ async function startServer() {
               ? 'video/mp4'
               : ctype || 'video/mp2t';
       res.setHeader('Content-Type', outType);
+      res.setHeader('Cache-Control', /\.(ts|m4s|aac)$/i.test(lowerPath) ? 'public, max-age=20' : 'no-store');
       const contentLen = upstream.headers.get('content-length');
       if (contentLen && !upstream.headers.get('content-encoding')) {
         res.setHeader('Content-Length', contentLen);
@@ -2146,8 +2370,26 @@ async function startServer() {
       if (contentRange) res.setHeader('Content-Range', contentRange);
       res.status(upstream.status);
 
+      const canBufferSegment =
+        !hasRange &&
+        /\.(ts|m4s|aac)$/i.test(lowerPath) &&
+        Number(contentLen || 0) <= TV_SEGMENT_MAX_ITEM_BYTES;
+
       if (upstream.body) {
         const nodeStream = Readable.fromWeb(upstream.body as Parameters<typeof Readable.fromWeb>[0]);
+        const chunks: Buffer[] = [];
+        let collected = 0;
+        nodeStream.on('data', (chunk: Buffer) => {
+          if (canBufferSegment && collected + chunk.byteLength <= TV_SEGMENT_MAX_ITEM_BYTES) {
+            chunks.push(chunk);
+            collected += chunk.byteLength;
+          }
+        });
+        nodeStream.on('end', () => {
+          if (canBufferSegment && collected > 0 && collected <= TV_SEGMENT_MAX_ITEM_BYTES) {
+            setTvSegmentCache(normalizedKey, Buffer.concat(chunks), outType);
+          }
+        });
         nodeStream.on('error', () => {
           if (!res.headersSent) res.status(502).end();
           else res.end();
@@ -2155,6 +2397,7 @@ async function startServer() {
         nodeStream.pipe(res);
       } else {
         const buf = Buffer.from(await upstream.arrayBuffer());
+        if (canBufferSegment) setTvSegmentCache(normalizedKey, buf, outType);
         res.send(buf);
       }
     } catch {
@@ -3418,15 +3661,330 @@ async function startServer() {
     return out;
   };
 
+  // Free, zero-key official movie/series poster lookup (Cinemeta / IMDb Metahub)
+  // Enables real vertical cinema posters for direct-playable FTPBD / DhakaFlix / LAN directory items.
+  const cinemetaPosterCache = new Map<string, string>();
+  const lookupCinemetaPoster = async (
+    title: string,
+    year?: string,
+    isSeries = false
+  ): Promise<string | null> => {
+    const clean = title
+      .replace(/[_.-]+/g, ' ')
+      .replace(/\(\s*(19|20)\d{2}\s*\)/g, '')
+      .replace(/\b(19|20)\d{2}\b/g, '')
+      .replace(/\b(1080p|720p|2160p|4k|web-?dl|bluray|hdrip|reencoded|hindi|english|bangla|tamil|telugu|dual|audio)\b/gi, '')
+      .replace(/\s{2,}/g, ' ')
+      .trim();
+    if (clean.length < 2) return null;
+    const key = `${isSeries ? 's' : 'm'}:${clean.toLowerCase()}`;
+    if (cinemetaPosterCache.has(key)) {
+      const cached = cinemetaPosterCache.get(key) || '';
+      return cached || null;
+    }
+
+    const type = isSeries ? 'series' : 'movie';
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 6000);
+    try {
+      const resp = await fetch(
+        `https://v3-cinemeta.strem.io/catalog/${type}/top/search=${encodeURIComponent(clean)}.json`,
+        { signal: ctrl.signal, headers: { 'User-Agent': 'Mozilla/5.0 FanTaMedia/1.0' } }
+      );
+      if (!resp.ok) {
+        return null;
+      }
+      const data = (await resp.json()) as {
+        metas?: Array<{ name?: string; releaseInfo?: string; year?: string | number; poster?: string; id?: string }>;
+      };
+      const metas = Array.isArray(data?.metas) ? data.metas : [];
+      if (metas.length === 0) {
+        cinemetaPosterCache.set(key, '');
+        return null;
+      }
+      // Prefer exact year match if available
+      const matched =
+        (year && metas.find((m) => String(m.year || m.releaseInfo || '').includes(year) && m.poster)) ||
+        metas.find((m) => m.poster);
+      const rawPoster = matched?.poster || (matched?.id?.startsWith('tt') ? `https://images.metahub.space/poster/medium/${matched.id}/img` : '');
+      const poster = rawPoster && isSafeHttpUrl(rawPoster) ? rawPoster : '';
+      cinemetaPosterCache.set(key, poster);
+      return poster || null;
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  // Universal real h5ai / Apache / Nginx directory catalog crawler (FTPBD server2/3/5, DhakaFlix, Circle FTP, ICC)
+  async function crawlDirectoryCatalog(
+    targets: Array<{ url: string; category: string; label: string; isSeries?: boolean; maxItems: number }>,
+    site: BdixSite,
+    serverName: string,
+    onBatch?: (batchItems: LiveCatalogRecord[]) => void
+  ): Promise<LiveCatalogRecord[]> {
+    const out: LiveCatalogRecord[] = [];
+    const seen = new Set<string>();
+    const now = Date.now();
+    const allowBdix = process.env.ALLOW_BDIX_SCRAPE === 'true';
+
+    const fetchTextSafe = async (url: string, timeoutMs = 8000, retries = 1): Promise<string | null> => {
+      try {
+        const p = new URL(url);
+        if (!isSafeHttpUrl(url) || (!allowBdix && isPrivateOrLocalHostname(p.hostname))) return null;
+      } catch {
+        return null;
+      }
+      for (let attempt = 0; attempt <= retries; attempt++) {
+        const ctrl = new AbortController();
+        const t = setTimeout(() => ctrl.abort(), timeoutMs);
+        try {
+          const resp = await fetch(url, {
+            signal: ctrl.signal,
+            headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/126.0.0.0' },
+          });
+          if (!resp.ok) return null;
+          return (await resp.text()).slice(0, 450_000);
+        } catch {
+          if (attempt >= retries) return null;
+        } finally {
+          clearTimeout(t);
+        }
+      }
+      return null;
+    };
+
+    const parseFolderTitle = (rawFolder: string): { title: string; year: string } => {
+      let decoded = rawFolder;
+      try {
+        decoded = decodeURIComponent(rawFolder);
+      } catch {
+        // keep raw
+      }
+      decoded = decoded.replace(/\/+$/, '').split('/').pop() || rawFolder;
+      decoded = decoded.replace(/&amp;/gi, '&').replace(/[_-]+/g, ' ').replace(/\s{2,}/g, ' ').trim();
+      const yearM = decoded.match(/\b((?:19|20)\d{2})\b/);
+      const year = yearM?.[1] || '2026';
+      const title = decoded
+        .replace(/\(\s*(?:19|20)\d{2}(?:\s*-\s*(?:19|20)\d{2})?\s*\)/g, '')
+        .replace(/\b(?:19|20)\d{2}(?:\s*-\s*(?:19|20)\d{2})?\b/g, '')
+        .replace(/\b(?:1080p|720p|2160p|4k|web-?dl|bluray|hdrip|reencoded)\b/gi, '')
+        .replace(/\s{2,}/g, ' ')
+        .trim();
+      return { title: title || decoded, year };
+    };
+
+    // Group targets by hostname so each server sees only 1 category at a time (prevents server3 throttling/timeouts)
+    const byHost = new Map<string, typeof targets>();
+    for (const tgt of targets) {
+      let hostKey = 'default';
+      try {
+        hostKey = new URL(tgt.url).hostname.toLowerCase();
+      } catch {
+        // ignore
+      }
+      const list = byHost.get(hostKey) || [];
+      list.push(tgt);
+      byHost.set(hostKey, list);
+    }
+
+    await Promise.all(
+      Array.from(byHost.values()).map(async (hostTargets) => {
+        for (const tgt of hostTargets) {
+          const html = await fetchTextSafe(tgt.url, 9000, 1);
+          if (!html) continue;
+          const base = tgt.url;
+          const hrefRe = /href=["']([^"'?#]+)["']/gi;
+          const folderUrls: string[] = [];
+          const localSeen = new Set<string>();
+          let m: RegExpExecArray | null;
+          while ((m = hrefRe.exec(html)) !== null) {
+            const raw = m[1].trim();
+            if (
+              !raw ||
+              raw === '/' ||
+              raw === '../' ||
+              raw === '..' ||
+              raw.startsWith('/_h5ai') ||
+              raw.startsWith('javascript:') ||
+              raw.startsWith('mailto:') ||
+              /\.(css|js|png|jpe?g|gif|ico|txt|html?|php|py|svg)$/i.test(raw)
+            ) {
+              continue;
+            }
+            let abs = '';
+            try {
+              abs = new URL(raw, base).toString();
+            } catch {
+              continue;
+            }
+            // Stay inside the target directory tree (skip parent/root backlinks)
+            if (!abs.startsWith(base) || abs === base || localSeen.has(abs)) continue;
+            localSeen.add(abs);
+            if (abs.endsWith('/')) folderUrls.push(abs);
+          }
+
+          const picked = folderUrls.slice(0, tgt.maxItems);
+          const targetOut: LiveCatalogRecord[] = [];
+          // Gentle batch of 3 per host avoids h5ai connection drops while running different hosts in parallel
+          for (let i = 0; i < picked.length; i += 3) {
+            const batch = picked.slice(i, i + 3);
+            await Promise.all(
+              batch.map(async (folderUrl) => {
+                if (seen.has(folderUrl)) return;
+                const { title, year } = parseFolderTitle(folderUrl);
+                if (!title || title.length < 2 || /^(parent directory|file server|\d{4})$/i.test(title)) return;
+
+                // Look up real official cinema poster in parallel with scanning folder for direct MP4/MKV
+                const [folderHtml, cinemetaPoster] = await Promise.all([
+                  fetchTextSafe(folderUrl, 6000, 1),
+                  lookupCinemetaPoster(title, year, Boolean(tgt.isSeries)),
+                ]);
+
+                let directVideoUrl: string | undefined;
+                let folderPosterUrl: string | undefined;
+                if (folderHtml) {
+                  const innerRe = /href=["']([^"'?#]+)["']/gi;
+                  let fm: RegExpExecArray | null;
+                  while ((fm = innerRe.exec(folderHtml)) !== null) {
+                    const fRaw = fm[1].trim();
+                    if (!fRaw || fRaw.startsWith('/_h5ai')) continue;
+                    try {
+                      const fAbs = new URL(fRaw, folderUrl).toString();
+                      if (!directVideoUrl && /\.(mp4|mkv|webm|m4v|avi)(\?|$)/i.test(fAbs)) {
+                        directVideoUrl = fAbs;
+                      } else if (
+                        !folderPosterUrl &&
+                        /(poster|cover|folder|thumb).*\.(jpe?g|png|webp)$/i.test(fAbs)
+                      ) {
+                        folderPosterUrl = fAbs;
+                      }
+                    } catch {
+                      // ignore
+                    }
+                  }
+                }
+
+                const finalPoster = folderPosterUrl || cinemetaPoster;
+                if (!finalPoster || !isSafeHttpUrl(finalPoster)) return;
+                if (isGarbageCatalogItem(title, directVideoUrl || folderUrl, finalPoster)) return;
+
+                if (directVideoUrl && isSafeHttpUrl(directVideoUrl)) {
+                  registerResolvedMediaUrl(folderUrl, directVideoUrl);
+                }
+                seen.add(folderUrl);
+                const qual = extractQualityTag(directVideoUrl || title) || (tgt.label.includes('4K') ? '4K' : '1080P');
+                const { firstSeenAt, isNew } = stampFirstSeen(folderUrl, now - (out.length + targetOut.length) * 1000);
+                const rec: LiveCatalogRecord = {
+                  id: `live-${site.id}-${crypto.createHash('md5').update(folderUrl).digest('hex').slice(0, 8)}`,
+                  title: title.slice(0, 88),
+                  subtitle: `${tgt.label} · ${serverName}`,
+                  category: tgt.category,
+                  siteId: site.id,
+                  serverName,
+                  url: folderUrl,
+                  downloadUrl: directVideoUrl && isSafeHttpUrl(directVideoUrl) ? directVideoUrl : undefined,
+                  posterUrl: toProxiedPosterUrl(finalPoster),
+                  year,
+                  quality: qual,
+                  language: tgt.category === 'Indian Movies' ? 'Hindi' : tgt.category === 'Bangla & Natok' ? 'Bangla' : tgt.category === 'South Indian' ? 'South / Dubbed' : 'HD Direct',
+                  accentHex: serverName === 'FTPBD' ? '#0EA5E9' : '#10B981',
+                  playableDirect: Boolean(directVideoUrl),
+                  isLiveFetched: true,
+                  isNew: isNew || year === '2026',
+                  firstSeenAt,
+                };
+                out.push(rec);
+                targetOut.push(rec);
+              })
+            );
+          }
+          if (targetOut.length > 0 && onBatch) onBatch(targetOut);
+        }
+      })
+    );
+    return out;
+  }
+
+  let catalogRefreshRunning = false;
+
   async function refreshLiveCatalog(force = false): Promise<LiveCatalogRecord[]> {
     const now = Date.now();
-    // Reuse recent healthy cache for 2 minutes unless forced
-    if (!force && lastLiveCatalog.length >= 10 && now - lastCatalogSyncAt < 2 * 60 * 1000) {
+    const uniqueServers = new Set(lastLiveCatalog.map((i) => i.serverName)).size;
+    if (catalogRefreshRunning) return lastLiveCatalog;
+    // Reuse recent healthy multi-site cache for 2 minutes unless forced
+    if (!force && lastLiveCatalog.length >= 20 && uniqueServers >= 2 && now - lastCatalogSyncAt < 2 * 60 * 1000) {
       return lastLiveCatalog;
     }
 
+    catalogRefreshRunning = true;
     const pulled: LiveCatalogRecord[] = [];
-    const allowBdixScrape = process.env.ALLOW_BDIX_SCRAPE === 'true';
+    const prevByUrl = new Map<string, LiveCatalogRecord>();
+    for (const prev of lastLiveCatalog) prevByUrl.set(prev.url, prev);
+
+    const buildBalancedCatalog = (): LiveCatalogRecord[] => {
+      const dedup = new Map<string, LiveCatalogRecord>();
+      for (const item of pulled) {
+        if (isGarbageCatalogItem(item.title, item.url, item.posterUrl)) continue;
+        if (dedup.has(item.url)) continue;
+        const existingDl =
+          item.downloadUrl ||
+          knownDownloadUrls.get(item.url) ||
+          prevByUrl.get(item.url)?.downloadUrl;
+        if (existingDl && isSafeHttpUrl(existingDl)) {
+          registerResolvedMediaUrl(item.url, existingDl);
+          dedup.set(item.url, {
+            ...item,
+            downloadUrl: existingDl,
+            playableDirect: /\.(mp4|m4v|webm|mkv|m3u8|avi|mov)(\?|$|#)/i.test(existingDl) || item.playableDirect,
+          });
+        } else {
+          dedup.set(item.url, item);
+        }
+      }
+      // Retain valid cached items (e.g., from FTPBD/DhakaFlix) not yet refreshed in this cycle so UI never drops servers mid-sync
+      for (const prev of prevByUrl.values()) {
+        if (dedup.has(prev.url)) continue;
+        if (isGarbageCatalogItem(prev.title, prev.url, prev.posterUrl)) continue;
+        dedup.set(prev.url, prev);
+      }
+      const byServer = new Map<string, LiveCatalogRecord[]>();
+      for (const item of dedup.values()) {
+        const list = byServer.get(item.serverName) || [];
+        list.push(item);
+        byServer.set(item.serverName, list);
+      }
+      const serverBuckets = Array.from(byServer.values()).map((list) =>
+        list.sort((a, b) => b.firstSeenAt - a.firstSeenAt).slice(0, 140)
+      );
+      const sorted: LiveCatalogRecord[] = [];
+      let round = 0;
+      while (sorted.length < 360) {
+        let pushed = false;
+        for (const bucket of serverBuckets) {
+          if (round < bucket.length && sorted.length < 360) {
+            sorted.push(bucket[round]);
+            pushed = true;
+          }
+        }
+        if (!pushed) break;
+        round += 1;
+      }
+      return sorted;
+    };
+
+    const flushPulled = () => {
+      const sorted = buildBalancedCatalog();
+      if (sorted.length > 0 && (sorted.length >= 10 || lastLiveCatalog.length < 10)) {
+        lastLiveCatalog = sorted;
+        lastCatalogSyncAt = Date.now();
+        saveCatalogCache();
+      }
+    };
+
+    try {
+      const allowBdixScrape = process.env.ALLOW_BDIX_SCRAPE === 'true';
     // Scrape ALL active movie/portal/emby/storage portals (never pure raw index-only hosts)
     const targetSites = db.sites
       .filter(
@@ -3515,8 +4073,24 @@ async function startServer() {
               })
             );
           }
+          flushPulled();
           return;
         }
+
+        // Real multi-category h5ai / Apache FTP directory crawler (FTPBD server2/3/5 + DhakaFlix + LAN peers)
+        const ftpbdDirectoryTargets: Array<{ url: string; category: string; label: string; isSeries?: boolean; maxItems: number }> = [
+          { url: 'http://server2.ftpbd.net/FILE--SERVER/FTP-2/English-Movies/2026/', category: 'English Movies', label: 'Hollywood 2026', maxItems: 18 },
+          { url: 'http://server2.ftpbd.net/FILE--SERVER/FTP-2/English-Movies/2025/', category: 'English Movies', label: 'Hollywood 2025', maxItems: 12 },
+          { url: 'http://server2.ftpbd.net/FILE--SERVER/FTP-2/English-Movies/English-Movies-4K/%282025%29/', category: 'English Movies', label: 'Hollywood 4K', maxItems: 10 },
+          { url: 'http://server3.ftpbd.net/FTP-3/South-Indian-Movies/2026/', category: 'South Indian', label: 'South 2026', maxItems: 14 },
+          { url: 'http://server3.ftpbd.net/FTP-3/Bangla-Collection/BANGLA/Kolkata-Bangla-Movies/%282026%29/', category: 'Bangla & Natok', label: 'Bangla 2026', maxItems: 12 },
+          { url: 'http://server3.ftpbd.net/FTP-3/Bangla-Collection/BANGLA/Kolkata-Bangla-Movies/%282025%29/', category: 'Bangla & Natok', label: 'Bangla 2025', maxItems: 10 },
+          { url: 'http://server3.ftpbd.net/FTP-3/Bangla-Collection/BANGLA/Web-Series/', category: 'Web Series', label: 'Bangla Series', isSeries: true, maxItems: 12 },
+          { url: 'http://server3.ftpbd.net/FTP-3/Hindi-Movies/2026/', category: 'Indian Movies', label: 'Bollywood 2026', maxItems: 14 },
+          { url: 'http://server5.ftpbd.net/FILE--SERVER/FTP-5/Animation-Movies/%282026%29/', category: 'Anime & Kids', label: 'Animation 2026', maxItems: 12 },
+          { url: 'http://server5.ftpbd.net/FILE--SERVER/FTP-5/Animation-Movies/%282025%29/', category: 'Anime & Kids', label: 'Animation 2025', maxItems: 10 },
+          { url: 'http://server5.ftpbd.net/FILE--SERVER/FTP-5/Anime-Cartoon-TV-Series/', category: 'Anime & Kids', label: 'Anime Series', isSeries: true, maxItems: 14 },
+        ];
 
         const extraUrls = isDiscovery
           ? [
@@ -3533,15 +4107,39 @@ async function startServer() {
                 'http://circleftp.net:5000',
               ]
             : isFtpbd
-              ? ['http://new.ftpbd.net', 'http://media.ftpbd.net']
+              ? []
               : [];
+
+        if (isFtpbd) {
+          await crawlDirectoryCatalog(ftpbdDirectoryTargets, site, 'FTPBD', (batch) => {
+            pulled.push(...batch);
+            flushPulled();
+          });
+          return;
+        }
+
+        const isDhakaFlix = site.id === 'site-dhakaflix-1' || /172\.16\.50\./.test(site.url);
+        if (isDhakaFlix && allowBdixScrape) {
+          const dfTargets = [
+            { url: 'http://172.16.50.14/DHAKA-FLIX-14/Hindi%20Movies/', category: 'Indian Movies', label: 'DhakaFlix Hindi', maxItems: 16 },
+            { url: 'http://172.16.50.14/DHAKA-FLIX-14/SOUTH%20INDIAN%20MOVIES/', category: 'South Indian', label: 'DhakaFlix South', maxItems: 14 },
+            { url: 'http://172.16.50.7/DHAKA-FLIX-7/English%20Movies/', category: 'English Movies', label: 'DhakaFlix English', maxItems: 16 },
+            { url: 'http://172.16.50.9/DHAKA-FLIX-9/Anime%20%26%20Cartoon%20TV%20Series/', category: 'Anime & Kids', label: 'DhakaFlix Anime', isSeries: true, maxItems: 12 },
+            { url: 'http://172.16.50.4/DHAKA-FLIX-4/TV-WEB-Series/', category: 'Web Series', label: 'DhakaFlix Series', isSeries: true, maxItems: 12 },
+          ];
+          const dfItems = await crawlDirectoryCatalog(dfTargets, site, 'DhakaFlix', (batch) => {
+            pulled.push(...batch);
+            flushPulled();
+          });
+          if (dfItems.length > 0) return;
+        }
         const urlsToTry = Array.from(
           new Set(
             [...extraUrls, site.url, ...(site.backupUrls || [])].filter(
               (u) => isSafeHttpUrl(u) && !isIndexOnlyScrapeHost(u)
             )
           )
-        ).slice(0, 6);
+        ).slice(0, 4);
 
         for (const targetUrl of urlsToTry) {
           let parsed: URL;
@@ -3553,7 +4151,7 @@ async function startServer() {
           if (!allowBdixScrape && isPrivateOrLocalHostname(parsed.hostname)) continue;
 
           const controller = new AbortController();
-          const timer = setTimeout(() => controller.abort(), isShowtime ? 9500 : 9000);
+          const timer = setTimeout(() => controller.abort(), 3800);
           try {
             if (parsed.hostname.includes('blogspot.com')) {
               const feedResp = await fetch(
@@ -3706,52 +4304,7 @@ async function startServer() {
       })
     );
 
-    // Deduplicate, preserve known direct download URLs, run final garbage filter, and sort newest first
-    const prevByUrl = new Map<string, LiveCatalogRecord>();
-    for (const prev of lastLiveCatalog) prevByUrl.set(prev.url, prev);
-
-    const dedup = new Map<string, LiveCatalogRecord>();
-    for (const item of pulled) {
-      if (isGarbageCatalogItem(item.title, item.url, item.posterUrl)) continue;
-      if (dedup.has(item.url)) continue;
-      const existingDl =
-        item.downloadUrl ||
-        knownDownloadUrls.get(item.url) ||
-        prevByUrl.get(item.url)?.downloadUrl;
-      if (existingDl && isSafeHttpUrl(existingDl)) {
-        registerResolvedMediaUrl(item.url, existingDl);
-        dedup.set(item.url, {
-          ...item,
-          downloadUrl: existingDl,
-          playableDirect: /\.(mp4|m4v|webm|mkv|m3u8|avi|mov)(\?|$|#)/i.test(existingDl) || item.playableDirect,
-        });
-      } else {
-        dedup.set(item.url, item);
-      }
-    }
-    // Fair round-robin balance per site so one fast portal never crowds out Circle FTP / Discovery / DhakaFlix / others
-    const byServer = new Map<string, LiveCatalogRecord[]>();
-    for (const item of dedup.values()) {
-      const list = byServer.get(item.serverName) || [];
-      list.push(item);
-      byServer.set(item.serverName, list);
-    }
-    const serverBuckets = Array.from(byServer.values()).map((list) =>
-      list.sort((a, b) => b.firstSeenAt - a.firstSeenAt).slice(0, 140)
-    );
-    const sorted: LiveCatalogRecord[] = [];
-    let round = 0;
-    while (sorted.length < 360) {
-      let pushed = false;
-      for (const bucket of serverBuckets) {
-        if (round < bucket.length && sorted.length < 360) {
-          sorted.push(bucket[round]);
-          pushed = true;
-        }
-      }
-      if (!pushed) break;
-      round += 1;
-    }
+    const sorted = buildBalancedCatalog();
 
     // Preserve a healthy existing cache if a transient scrape returned fewer items
     if (sorted.length > 0 && (sorted.length >= 10 || lastLiveCatalog.length < 10)) {
@@ -3764,6 +4317,9 @@ async function startServer() {
       void verifyCatalogPlayability(lastLiveCatalog);
     }
     return lastLiveCatalog;
+    } finally {
+      catalogRefreshRunning = false;
+    }
   }
 
   // Silently resolve Showtime BD /movie/Download/<id> redirects (manual redirect only — never hangs)

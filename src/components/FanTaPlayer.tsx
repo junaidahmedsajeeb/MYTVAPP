@@ -617,23 +617,43 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
         handleFatalFailure('MPEG-TS stream failed to start.', true);
       }
     } else if (looksLikeHls && Hls.isSupported()) {
-      // Standard battle-tested HLS.js main player configuration (matches stctvbd.com playback reliability)
+      // Optimized HD Live TV configuration:
+      // - lowLatencyMode: false prevents micro-stuttering on BD/ISP routes
+      // - abrEwmaDefaultEstimate: 3 Mbps launches crisp HD immediately
+      // - 3-segment live sync cushion + 28s forward buffer eliminates mid-match loading
+      // - capLevelToPlayerSize avoids wasting bandwidth on oversized streams on small phones
       const hls = new Hls({
         enableWorker: true,
         lowLatencyMode: false,
-        backBufferLength: 30,
-        maxBufferLength: 30,
-        maxMaxBufferLength: 60,
+        startLevel: -1,
+        capLevelToPlayerSize: true,
+        abrEwmaDefaultEstimate: 3_000_000,
+        abrBandWidthFactor: 0.85,
+        abrBandWidthUpFactor: 0.7,
+        backBufferLength: 20,
+        maxBufferLength: 28,
+        maxMaxBufferLength: 56,
+        maxBufferHole: 0.5,
+        highBufferWatchdogPeriod: 2,
+        nudgeOffset: 0.15,
+        nudgeMaxRetry: 6,
+        liveSyncDurationCount: 3,
+        liveMaxLatencyDurationCount: 8,
         startFragPrefetch: true,
-        manifestLoadingTimeOut: 12000,
-        manifestLoadingMaxRetry: 3,
-        levelLoadingTimeOut: 12000,
-        levelLoadingMaxRetry: 3,
-        fragLoadingTimeOut: 15000,
-        fragLoadingMaxRetry: 3,
+        manifestLoadingTimeOut: 10000,
+        manifestLoadingMaxRetry: 4,
+        manifestLoadingRetryDelay: 400,
+        levelLoadingTimeOut: 10000,
+        levelLoadingMaxRetry: 4,
+        fragLoadingTimeOut: 14000,
+        fragLoadingMaxRetry: 4,
+        fragLoadingRetryDelay: 350,
       });
       hlsRef.current = hls;
       hls.attachMedia(video);
+
+      let mediaRecoveryAttempts = 0;
+      let netRecoveryAttempts = 0;
 
       hls.on(Hls.Events.MEDIA_ATTACHED, () => {
         hls.loadSource(effectivePlayUrl);
@@ -648,6 +668,8 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
       });
 
       hls.on(Hls.Events.FRAG_BUFFERED, () => {
+        mediaRecoveryAttempts = 0;
+        netRecoveryAttempts = 0;
         setIsBuffering(false);
         if (stallTimerRef.current) {
           window.clearTimeout(stallTimerRef.current);
@@ -660,6 +682,12 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
           switch (data.type) {
             case Hls.ErrorTypes.NETWORK_ERROR: {
               const httpCode = Number(data.response?.code || 0);
+              // Retry once silently on transient packet loss when already playing
+              if (startedPlaying && netRecoveryAttempts < 2 && (httpCode === 0 || httpCode >= 500)) {
+                netRecoveryAttempts += 1;
+                hls.startLoad();
+                return;
+              }
               const detail =
                 httpCode === 0
                   ? 'Stream is currently unavailable on this network.'
@@ -671,7 +699,16 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
               break;
             }
             case Hls.ErrorTypes.MEDIA_ERROR:
-              hls.recoverMediaError();
+              mediaRecoveryAttempts += 1;
+              if (mediaRecoveryAttempts === 1) {
+                hls.recoverMediaError();
+              } else if (mediaRecoveryAttempts === 2) {
+                hls.swapAudioCodec();
+                hls.recoverMediaError();
+              } else {
+                hls.destroy();
+                handleFatalFailure('Stream format could not be decoded smoothly.');
+              }
               break;
             default:
               hls.destroy();
