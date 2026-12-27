@@ -1,3 +1,4 @@
+import { safeScrollByX, safeScrollToTop } from '../utils/compat.ts';
 import {
   ArrowLeft,
   Check,
@@ -413,7 +414,7 @@ const GlassShelf: React.FC<GlassShelfProps> = ({
   const scrollBy = (dir: -1 | 1) => {
     const el = trackRef.current;
     if (!el) return;
-    el.scrollBy({ left: dir * Math.max(el.clientWidth * 0.8, 300), behavior: 'smooth' });
+    safeScrollByX(el, dir * Math.max(el.clientWidth * 0.8, 300));
   };
 
   return (
@@ -1140,7 +1141,7 @@ export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
                   setSelectedCategoryKey('all');
                   setMovieQuery('');
                   setSelectedServer('All');
-                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                  safeScrollToTop(true);
                 }}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#F97316]/25 hover:bg-[#F97316]/35 text-xs font-medium text-[#FDBA74] shrink-0"
               >
@@ -1231,7 +1232,7 @@ export const ServerContentShowcase: React.FC<ServerContentShowcaseProps> = ({
             onClick={() => setActiveCard(null)}
           >
             <div
-              className="fanta-modal-enter w-full max-w-lg max-h-[88dvh] flex flex-col overflow-hidden rounded-2xl bg-[#141724] border border-white/15 shadow-2xl"
+              className="fanta-modal-enter w-full max-w-lg max-h-[88vh] max-h-[88dvh] flex flex-col overflow-hidden rounded-2xl bg-[#141724] border border-white/15 shadow-2xl"
               onClick={(e) => e.stopPropagation()}
             >
               <div className="relative h-44 sm:h-52 bg-[#0B0E14] overflow-hidden shrink-0">

@@ -28,9 +28,72 @@
       href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700;1,9..40,400&family=JetBrains+Mono:wght@400;500;600&family=Outfit:wght@500;600;700&display=swap"
       rel="stylesheet"
     />
+    <style>
+      html, body {
+        margin: 0;
+        padding: 0;
+        background-color: #080A0F;
+        color: #F4F6F9;
+        font-family: 'DM Sans', system-ui, -apple-system, sans-serif;
+      }
+      #fanta-boot-msg {
+        min-height: 100vh;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        padding: 24px;
+        text-align: center;
+        background-color: #080A0F;
+        color: #F4F6F9;
+      }
+    </style>
   </head>
   <body class="bg-[#090B0E] text-[#F4F6F9] antialiased selection:bg-[#F97316]/30 selection:text-white">
-    <div id="root"></div>
+    <div id="root">
+      <div id="fanta-boot-msg">
+        <div style="font-size:26px;font-weight:700;letter-spacing:-0.02em;margin-bottom:10px;">
+          <span style="color:#F8FAFC;">Fan</span><span style="color:#F97316;">Ta</span>
+        </div>
+        <div id="fanta-boot-text" style="font-size:13px;color:#94A3B8;max-width:340px;line-height:1.5;">
+          Loading Live TV &amp; FTP portals...
+        </div>
+      </div>
+    </div>
+    <script>
+      (function () {
+        var shown = false;
+        function showFallback(msg) {
+          if (shown) return;
+          var root = document.getElementById('root');
+          var boot = document.getElementById('fanta-boot-msg');
+          if (!root || !boot) return;
+          shown = true;
+          var txt = document.getElementById('fanta-boot-text');
+          if (txt) {
+            txt.innerHTML = msg + '<br/><br/><button type="button" onclick="window.location.reload()" style="background:#F97316;color:#fff;border:0;border-radius:8px;padding:10px 20px;font-size:13px;font-weight:600;cursor:pointer;">Reload</button>';
+          }
+        }
+        window.addEventListener('error', function (ev) {
+          if (ev && ev.target && ev.target !== window && ev.target.tagName !== 'SCRIPT') return;
+          setTimeout(function () {
+            if (document.getElementById('fanta-boot-msg')) {
+              showFallback('Your TV or browser could not start the app. Try reloading or opening in Chrome / Android TV Browser.');
+            }
+          }, 1200);
+        }, true);
+        setTimeout(function () {
+          if (document.getElementById('fanta-boot-msg')) {
+            showFallback('Still loading — if this TV browser is older, try reloading or switching to a newer browser.');
+          }
+        }, 9000);
+      })();
+    </script>
     <script type="module" src="/src/main.tsx"></script>
+    <noscript>
+      <div style="background:#080A0F;color:#F4F6F9;padding:32px;text-align:center;font-family:system-ui,sans-serif;">
+        Please enable JavaScript to watch FanTa Live TV and FTP portals.
+      </div>
+    </noscript>
   </body>
 </html>

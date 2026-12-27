@@ -63,9 +63,7 @@ export const FanTaLogo: React.FC<FanTaLogoProps> = ({ size = 'md' }) => {
         className={`font-display ${textClass} font-bold tracking-[-0.03em] leading-none`}
       >
         <span className="text-[#F8FAFC]">Fan</span>
-        <span className="bg-gradient-to-r from-[#FB923C] via-[#F97316] to-[#F59E0B] bg-clip-text text-transparent">
-          Ta
-        </span>
+        <span className="fanta-wordmark-accent">Ta</span>
       </span>
     </span>
   );

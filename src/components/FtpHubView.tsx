@@ -1,6 +1,7 @@
 import { ChevronLeft, ChevronRight, ExternalLink, Film, Globe, Play, RefreshCw, Search, Server } from 'lucide-react';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { BdixSite, MediaCatalogItem, ReachabilityResult, SiteCategory } from '../types.ts';
+import { safeScrollByX, safeScrollIntoView } from '../utils/compat.ts';
 import { getHostnameLabel, isSafeHttpUrl } from '../utils/networkProbe.ts';
 import { ServerContentShowcase } from './ServerContentShowcase.tsx';
 
@@ -242,13 +243,13 @@ export const FtpHubView: React.FC<FtpHubViewProps> = ({
   const scrollFeatured = (dir: -1 | 1) => {
     const el = featuredTrackRef.current;
     if (!el) return;
-    el.scrollBy({ left: dir * Math.max(el.clientWidth * 0.78, 280), behavior: 'smooth' });
+    safeScrollByX(el, dir * Math.max(el.clientWidth * 0.78, 280));
   };
 
   const handleFilterToServer = (serverKey: string) => {
     setServerFilter((prev) => (prev === serverKey ? 'All' : serverKey));
     window.setTimeout(() => {
-      showcaseRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      safeScrollIntoView(showcaseRef.current, 'start');
     }, 60);
   };
 

@@ -16,6 +16,7 @@ import type {
   ReachabilityResult,
   TVChannel,
 } from '../types.ts';
+import { safeScrollIntoView } from '../utils/compat.ts';
 import { FanTaPlayer } from './FanTaPlayer.tsx';
 import { ServerContentShowcase } from './ServerContentShowcase.tsx';
 
@@ -489,7 +490,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
         return (
           <section
             key={section.id}
-            className="sticky top-12 z-20 -mx-3 sm:mx-0 sm:static sm:z-auto w-auto sm:w-full max-w-4xl lg:max-w-[980px] xl:max-w-[1080px] 2xl:max-w-[1260px] sm:mx-auto space-y-4"
+            className="-mx-3 sm:mx-0 w-auto sm:w-full max-w-4xl lg:max-w-[980px] xl:max-w-[1080px] 2xl:max-w-[1260px] sm:mx-auto space-y-4"
           >
             <div
               key={activeChannel?.id || 'hero-empty'}
@@ -1105,7 +1106,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
                   key={card.category}
                   onClick={() => {
                     setSelectedCategory(card.category);
-                    channelGridRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                    safeScrollIntoView(channelGridRef.current, 'start');
                   }}
                   className="group fanta-card-lift relative aspect-[16/9] rounded-2xl overflow-hidden text-left border border-white/10"
                 >
@@ -1129,10 +1130,6 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
           <section
             key={section.id}
             className="max-w-5xl mx-auto rounded-2xl border border-white/10 bg-[#11151D] p-6 sm:p-8 flex flex-wrap items-center justify-between gap-5"
-            style={{
-              borderLeftWidth: '4px',
-              borderLeftColor: section.customAccentHex || '#F97316',
-            }}
           >
             <div className="space-y-1.5 max-w-2xl">
               <h2 className="font-display text-xl sm:text-2xl font-semibold text-white">

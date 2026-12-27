@@ -35,18 +35,37 @@ export async function probeUrlFromBrowser(url: string, timeoutMs = 3000): Promis
   if (!isSafeHttpUrl(url)) {
     return { status: 'unreachable', checkedAt: Date.now(), source: 'browser' };
   }
-  const start = performance.now();
-  const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  const now = () =>
+    typeof performance !== 'undefined' && typeof performance.now === 'function'
+      ? performance.now()
+      : Date.now();
+  const start = now();
+  const hasAbort = typeof AbortController !== 'undefined';
+  const controller = hasAbort ? new AbortController() : null;
+  let timedOut = false;
+  const timer = window.setTimeout(() => {
+    timedOut = true;
+    if (controller) {
+      try {
+        controller.abort();
+      } catch {
+        // ignore
+      }
+    }
+  }, timeoutMs);
 
   try {
-    await fetch(url, {
+    const fetchOpts: RequestInit = {
       method: 'GET',
       mode: 'no-cors',
       cache: 'no-store',
-      signal: controller.signal,
-    });
-    const latencyMs = Math.max(1, Math.round(performance.now() - start));
+    };
+    if (controller) fetchOpts.signal = controller.signal;
+    await fetch(url, fetchOpts);
+    if (timedOut) {
+      return { status: 'unreachable', checkedAt: Date.now(), source: 'browser' };
+    }
+    const latencyMs = Math.max(1, Math.round(now() - start));
     return {
       status: latencyMs > 1200 ? 'slow' : 'working',
       latencyMs,

@@ -27,9 +27,11 @@ import type {
   ReachabilityResult,
   TVChannel,
 } from './types.ts';
+import { isSmartTvBrowser, safeScrollToTop } from './utils/compat.ts';
 import { runSmartNetworkScan, sortChannelsSmart, sortSitesSmart } from './utils/networkProbe.ts';
 
 const FAVORITES_STORAGE_KEY = 'fanta-favorites-v1';
+const TV_MODE_STORAGE_KEY = 'fanta-tv-mode-v1';
 const BOOTSTRAP_POLL_MS = 120_000; // Auto-refresh server sites/channels every 2 min
 
 function isAdminRoute(): boolean {
@@ -42,7 +44,28 @@ function isAdminRoute(): boolean {
 export default function App() {
   const isOnline = useOnlineStatus();
   const [activeTab, setActiveTab] = useState<ActiveTab>(() => (isAdminRoute() ? 'admin' : 'tv'));
-  const [tvMode, setTvMode] = useState(false);
+  const [tvMode, setTvMode] = useState<boolean>(() => {
+    try {
+      const saved = window.localStorage.getItem(TV_MODE_STORAGE_KEY);
+      if (saved === '1') return true;
+      if (saved === '0') return false;
+    } catch {
+      // ignore
+    }
+    return isSmartTvBrowser();
+  });
+
+  const toggleTvMode = useCallback(() => {
+    setTvMode((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(TV_MODE_STORAGE_KEY, next ? '1' : '0');
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, []);
 
   const [channels, setChannels] = useState<TVChannel[]>(INITIAL_DATABASE.channels);
   const [sites, setSites] = useState<BdixSite[]>(INITIAL_DATABASE.sites);
@@ -417,7 +440,7 @@ export default function App() {
       setPlayerMode('inline');
     }
     setActiveTab(nextTab);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    safeScrollToTop(true);
   };
 
   const handleSelectChannel = (ch: TVChannel) => {
@@ -425,7 +448,7 @@ export default function App() {
     setActiveChannelId(ch.id);
     if (activeTab !== 'tv') {
       setActiveTab('tv');
-      window.scrollTo({ top: 0, behavior: 'smooth' });
+      safeScrollToTop(true);
     }
     setPlayerMode('inline');
   };
@@ -436,7 +459,7 @@ export default function App() {
       window.history.pushState({}, '', '/');
     }
     setActiveTab('tv');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    safeScrollToTop(true);
   };
 
   // Public navigation NEVER exposes Admin or APK/upload internals (strictly via hidden /admin)
@@ -468,8 +491,8 @@ export default function App() {
       )}
 
       {/* Ultra-Compact Dynamic Header for Phone, Tablet, Laptop, Desktop & Smart TV */}
-      <header className="sticky top-0 z-30 h-12 sm:h-13 lg:h-14 bg-[#080A0F]/97 border-b border-white/8">
-        <div className="max-w-[1440px] mx-auto h-full px-3 sm:px-5 lg:px-8 flex items-center justify-between gap-3 sm:gap-6">
+      <header className={`sticky top-0 z-30 h-13 sm:h-14 bg-[#080A0F] border-b border-white/10 ${tvMode ? 'border-white/15' : ''}`}>
+        <div className={`${tvMode ? 'max-w-[1640px] px-5 lg:px-10' : 'max-w-[1440px] px-3 sm:px-5 lg:px-8'} mx-auto h-full flex items-center justify-between gap-3 sm:gap-6`}>
           {/* Zone 1: Compact Brand Wordmark */}
           <button
             onClick={() => (activeTab === 'admin' ? exitAdminRoute() : switchTab('tv'))}
@@ -541,13 +564,13 @@ export default function App() {
               </button>
             ) : features.showTvModeButton ? (
               <button
-                onClick={() => setTvMode((v) => !v)}
+                onClick={toggleTvMode}
                 aria-label={tvMode ? 'Turn off TV Mode' : 'Turn on TV Mode'}
-                className="inline-flex items-center gap-1.5 h-8 sm:h-9 px-2.5 sm:px-3.5 rounded-lg text-[11px] sm:text-xs font-medium transition-colors whitespace-nowrap shrink-0 border border-white/10"
+                className="inline-flex items-center gap-1.5 h-9 px-3 sm:px-3.5 rounded-xl text-[11px] sm:text-xs font-medium transition-colors whitespace-nowrap shrink-0 border border-white/10"
                 style={
                   tvMode
                     ? { backgroundColor: accentHex, color: '#ffffff', borderColor: 'transparent' }
-                    : { backgroundColor: 'rgba(255,255,255,0.06)', color: '#f1f5f9' }
+                    : { backgroundColor: 'rgba(255,255,255,0.08)', color: '#f1f5f9' }
                 }
               >
                 <Tv className="w-3.5 h-3.5 shrink-0" />
@@ -563,7 +586,9 @@ export default function App() {
       {/* Main Content with Smooth Compositor View Transition */}
       <main
         key={activeTab}
-        className="fanta-view-enter flex-1 w-full max-w-[1440px] mx-auto px-3 sm:px-5 lg:px-8 py-2 sm:py-4 lg:py-5 pb-24 sm:pb-12"
+        className={`fanta-view-enter flex-1 w-full mx-auto py-3 sm:py-4 lg:py-5 pb-24 sm:pb-12 ${
+          tvMode ? 'max-w-[1640px] px-5 lg:px-10 sm:pb-16' : 'max-w-[1440px] px-3 sm:px-5 lg:px-8'
+        }`}
       >
         {activeTab === 'tv' && (
           <LiveTvView
@@ -681,7 +706,7 @@ export default function App() {
         onGoHome={() => {
           setOpenPortal(null);
           setActiveTab('tv');
-          window.scrollTo({ top: 0, behavior: 'smooth' });
+          safeScrollToTop(true);
         }}
       />
 
@@ -737,12 +762,29 @@ export default function App() {
         </footer>
       )}
 
-      {/* Mobile Bottom Navigation Bar (phones only — hidden on tablet/laptop/desktop/TV & /admin) */}
+      {/* Smart TV Remote Hint Strip (only visible when TV Mode is active on larger screens) */}
+      {tvMode && activeTab !== 'admin' && (
+        <div
+          aria-hidden="true"
+          className="hidden sm:flex fixed bottom-3 left-1/2 -translate-x-1/2 z-30 items-center gap-4 px-5 py-2 rounded-full bg-[#0E121B] border border-white/15 text-xs text-slate-300 shadow-xl"
+        >
+          <span><strong className="text-white">Arrows</strong> Navigate</span>
+          <span className="text-white/20">·</span>
+          <span><strong className="text-white">OK</strong> Watch</span>
+          <span className="text-white/20">·</span>
+          <span><strong className="text-white">CH±</strong> Switch</span>
+          <span className="text-white/20">·</span>
+          <span><strong className="text-white">0–9</strong> Channel</span>
+          <span className="text-white/20">·</span>
+          <span><strong className="text-white">Back</strong> Close</span>
+        </div>
+      )}
+
+      {/* Android Material-3 Style Bottom Navigation Bar (phones only) */}
       {activeTab !== 'admin' && (
         <nav
           aria-label="Primary navigation"
-          className="sm:hidden fixed bottom-0 inset-x-0 z-40 min-h-[56px] pb-safe bg-[#090C12]/90 backdrop-blur-xl border-t border-white/[0.07] grid items-stretch"
-          style={{ gridTemplateColumns: `repeat(${navItems.length}, minmax(0, 1fr))` }}
+          className="sm:hidden fixed bottom-0 inset-x-0 z-40 min-h-[60px] pb-safe bg-[#0B0E14] border-t border-white/10 flex items-stretch justify-around"
         >
           {navItems.map((item) => {
             const active = activeTab === item.id;
@@ -750,19 +792,26 @@ export default function App() {
               <button
                 key={item.id}
                 onClick={() => switchTab(item.id)}
-                className={`relative flex flex-col items-center justify-center gap-1 py-2 transition-colors active:scale-95 ${
-                  active ? 'text-[#F97316]' : 'text-slate-400'
+                className={`flex-1 flex flex-col items-center justify-center gap-1 py-2 transition-colors active:scale-95 ${
+                  active ? 'text-white' : 'text-slate-400'
                 }`}
-                style={active ? { color: accentHex } : undefined}
               >
-                {active && (
-                  <span
-                    className="absolute top-0 h-[2px] w-10 rounded-full"
-                    style={{ backgroundColor: accentHex }}
-                  />
-                )}
-                {item.icon}
-                <span className="text-[11px] font-medium leading-none">{item.mobileLabel}</span>
+                <span
+                  className="inline-flex items-center justify-center px-5 py-1 rounded-full transition-colors"
+                  style={
+                    active
+                      ? { backgroundColor: `${accentHex}30`, color: accentHex }
+                      : undefined
+                  }
+                >
+                  {item.icon}
+                </span>
+                <span
+                  className="text-[11px] font-medium leading-none"
+                  style={active ? { color: accentHex } : undefined}
+                >
+                  {item.mobileLabel}
+                </span>
               </button>
             );
           })}

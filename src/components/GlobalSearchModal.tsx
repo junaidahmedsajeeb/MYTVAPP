@@ -112,7 +112,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="fanta-modal-enter w-full max-w-xl max-h-[80dvh] flex flex-col overflow-hidden rounded-2xl bg-[#111520] border border-white/15 shadow-2xl"
+        className="fanta-modal-enter w-full max-w-xl max-h-[80vh] max-h-[80dvh] flex flex-col overflow-hidden rounded-2xl bg-[#111520] border border-white/15 shadow-2xl"
       >
         <div className="flex items-center gap-2.5 px-4 py-3 border-b border-white/10 shrink-0">
           <Search className="w-4 h-4 text-[#F97316] shrink-0" />
@@ -206,6 +206,10 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
                         src={m.posterUrl}
                         alt=""
                         loading="lazy"
+                        referrerPolicy="no-referrer"
+                        onError={(e) => {
+                          e.currentTarget.style.display = 'none';
+                        }}
                         className="w-8 h-11 rounded-md object-cover bg-white/5 shrink-0"
                       />
                     ) : (

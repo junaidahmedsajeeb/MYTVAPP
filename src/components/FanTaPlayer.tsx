@@ -1153,11 +1153,11 @@ export const FanTaPlayer: React.FC<FanTaPlayerProps> = ({
   const wrapperClasses = isMini
     ? 'fixed bottom-[72px] right-3 lg:bottom-6 lg:right-6 z-50 w-[280px] sm:w-[340px] rounded-2xl overflow-hidden bg-[#0D1117] border border-white/15 shadow-2xl shadow-black/80'
     : isMax
-      ? 'fixed inset-0 w-screen h-[100dvh] z-[100] bg-black flex flex-col overflow-hidden'
+      ? 'fixed inset-0 w-screen h-screen h-[100dvh] z-[100] bg-black flex flex-col overflow-hidden'
       : 'relative w-full rounded-none sm:rounded-2xl overflow-hidden bg-[#0D1117] border-y sm:border border-white/10';
 
   const viewportClasses = applyCssLandscape
-    ? 'fanta-fullscreen-viewport fixed left-1/2 top-1/2 w-[100dvh] h-[100vw] -translate-x-1/2 -translate-y-1/2 rotate-90 bg-black overflow-hidden z-[110]'
+    ? 'fanta-fullscreen-viewport fixed left-1/2 top-1/2 w-[100vh] w-[100dvh] h-[100vw] -translate-x-1/2 -translate-y-1/2 rotate-90 bg-black overflow-hidden z-[110]'
     : `fanta-fullscreen-viewport relative bg-black overflow-hidden ${
         isExpanded ? 'flex-1 min-h-0 w-full h-full' : 'aspect-video w-full'
       }`;

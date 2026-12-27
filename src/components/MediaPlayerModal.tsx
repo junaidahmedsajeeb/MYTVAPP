@@ -524,7 +524,7 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
         position: 'fixed',
         top: '50%',
         left: '50%',
-        width: '100dvh',
+        width: '100vh',
         height: '100vw',
         transform: 'translate(-50%, -50%) rotate(90deg)',
         zIndex: 80,
